@@ -1,0 +1,34 @@
+{
+  "name": "toolhook",
+  "version": "0.0.1",
+  "description": "Zero-port private tunnel, zero-config OAuth 2.1 gateway, and open-source local guardrails for AI Agent tools (MCP, Vapi, OpenAPI).",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "tunnel",
+    "oauth2",
+    "vapi",
+    "n8n",
+    "guardrails",
+    "toolhook"
+  ],
+  "homepage": "https://toolhook.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/toolhook/toolhook.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "toolhook": "./bin/toolhook.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
