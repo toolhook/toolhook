@@ -1,17 +1,29 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Html,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html,
+    },
     routing::{get, post},
     Json, Router,
 };
+use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use toolhook_i18n::{catalog_for, tr, Locale, MsgKey};
 
 pub const RING_BUFFER_CAPACITY: usize = 200;
+pub const SSE_CHANNEL_CAPACITY: usize = 128;
+
+pub type ReplayFuture = Pin<Box<dyn Future<Output = Result<CallRecord, String>> + Send>>;
+pub type ReplayHandler = Arc<dyn Fn(CallRecord, Option<String>) -> ReplayFuture + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallRecord {
@@ -31,6 +43,8 @@ pub struct CallRecord {
 #[derive(Clone)]
 pub struct InspectorState {
     inner: Arc<Mutex<RingInner>>,
+    tx: broadcast::Sender<CallRecord>,
+    replay_handler: Arc<RwLock<Option<ReplayHandler>>>,
 }
 
 struct RingInner {
@@ -46,23 +60,39 @@ impl Default for InspectorState {
 
 impl InspectorState {
     pub fn new() -> Self {
+        let (tx, _rx) = broadcast::channel(SSE_CHANNEL_CAPACITY);
         Self {
             inner: Arc::new(Mutex::new(RingInner {
                 next_id: 1,
                 calls: VecDeque::with_capacity(RING_BUFFER_CAPACITY),
             })),
+            tx,
+            replay_handler: Arc::new(RwLock::new(None)),
         }
     }
 
+    pub fn set_replay_handler(&self, handler: ReplayHandler) {
+        *self.replay_handler.write().unwrap() = Some(handler);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CallRecord> {
+        self.tx.subscribe()
+    }
+
     pub fn record(&self, mut entry: CallRecord) -> u64 {
-        let mut g = self.inner.lock().unwrap();
-        let id = g.next_id;
-        g.next_id += 1;
-        entry.id = id;
-        if g.calls.len() >= RING_BUFFER_CAPACITY {
-            g.calls.pop_front();
-        }
-        g.calls.push_back(entry);
+        let stored = {
+            let mut g = self.inner.lock().unwrap();
+            let id = g.next_id;
+            g.next_id += 1;
+            entry.id = id;
+            if g.calls.len() >= RING_BUFFER_CAPACITY {
+                g.calls.pop_front();
+            }
+            g.calls.push_back(entry.clone());
+            entry
+        };
+        let id = stored.id;
+        let _ = self.tx.send(stored);
         id
     }
 
@@ -82,6 +112,11 @@ struct LangQuery {
     lang: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ReplayBody {
+    args_json: Option<String>,
+}
+
 fn resolve_locale(headers: &HeaderMap, query: Option<&str>) -> Locale {
     if let Some(q) = query {
         if let Some(loc) = Locale::from_bcp47(q) {
@@ -96,9 +131,30 @@ pub fn build_router(state: InspectorState) -> Router {
     Router::new()
         .route("/", get(index_handler))
         .route("/api/calls", get(list_calls_handler))
+        .route("/api/events", get(events_sse_handler))
         .route("/api/replay/{id}", post(replay_handler))
         .route("/api/i18n", get(i18n_handler))
         .with_state(state)
+}
+
+async fn events_sse_handler(
+    State(state): State<InspectorState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(rec) => {
+                    let payload = serde_json::to_string(&rec).unwrap_or_else(|_| "{}".into());
+                    let ev = Event::default().event("call").data(payload);
+                    return Some((Ok(ev), rx));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn index_handler(headers: HeaderMap, Query(q): Query<LangQuery>) -> Html<String> {
@@ -148,9 +204,13 @@ async fn index_handler(headers: HeaderMap, Query(q): Query<LangQuery>) -> Html<S
   <div id="toast"></div>
   <script>
     let allItems=[];
-    function showToast(m){{const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200);}}
+    function showToast(m){{const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2400);}}
     function esc(s){{return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}}
-    async function replay(id){{const r=await fetch('/api/replay/'+id,{{method:'POST'}});showToast(r.ok?'Queued replay for #'+id:'Replay failed');}}
+    async function replay(id){{
+      const r=await fetch('/api/replay/'+id,{{method:'POST',headers:{{'content-type':'application/json'}},body:'{{}}'}});
+      const data=await r.json().catch(()=>({{}}));
+      showToast(r.ok?(data.status==='replayed'?'Live replayed #'+id:'Queued replay for #'+id):(data.error||'Replay blocked'));
+    }}
     function render(){{
       const q=(document.getElementById('q').value||'').trim().toLowerCase();
       const items=allItems.filter(i=>(i.tool_name+' '+i.actor_class+' '+i.trace_id).toLowerCase().includes(q));
@@ -173,7 +233,19 @@ async fn index_handler(headers: HeaderMap, Query(q): Query<LangQuery>) -> Html<S
       </div>`).join('');
     }}
     async function load(){{const r=await fetch('/api/calls');allItems=await r.json();render();}}
-    load();setInterval(load,2500);
+    load();
+    if(window.EventSource){{
+      const es=new EventSource('/api/events');
+      es.addEventListener('call',(ev)=>{{
+        try{{
+          const rec=JSON.parse(ev.data);
+          allItems=[rec,...allItems.filter(x=>x.id!==rec.id)].slice(0,{cap});
+          render();
+        }}catch{{}}
+      }});
+      es.onerror=()=>{{}};
+    }}
+    setInterval(load,10000);
   </script>
 </body>
 </html>"#,
@@ -183,6 +255,7 @@ async fn index_handler(headers: HeaderMap, Query(q): Query<LangQuery>) -> Html<S
         replay_label = replay_label,
         empty_label = empty_label,
         empty_json = serde_json::to_string(&empty_label).unwrap_or_else(|_| "\"\"".into()),
+        cap = RING_BUFFER_CAPACITY,
     );
     Html(html)
 }
@@ -194,8 +267,38 @@ async fn list_calls_handler(State(state): State<InspectorState>) -> Json<Vec<Cal
 async fn replay_handler(
     State(state): State<InspectorState>,
     Path(id): Path<u64>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    let record = state.get(id).ok_or(StatusCode::NOT_FOUND)?;
+    body: Option<Json<ReplayBody>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let record = state.get(id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "call record not found" })),
+        )
+    })?;
+    let handler = state.replay_handler.read().unwrap().clone();
+    if let Some(h) = handler {
+        let override_args = body.and_then(|Json(b)| b.args_json);
+        match h(record.clone(), override_args).await {
+            Ok(replayed) => {
+                let mut stored = replayed;
+                let new_id = state.record(stored.clone());
+                stored.id = new_id;
+                return Ok(Json(serde_json::json!({
+                    "status": "replayed",
+                    "original_id": record.id,
+                    "replay_record": stored
+                })));
+            }
+            Err(err) => {
+                let status = if err.contains("APPROVAL_RECEIPT_REQUIRED") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return Err((status, Json(serde_json::json!({ "error": err }))));
+            }
+        }
+    }
     Ok(Json(serde_json::json!({
         "status": "replay_queued",
         "original_id": record.id,
@@ -238,5 +341,95 @@ mod tests {
         assert_eq!(items.len(), RING_BUFFER_CAPACITY);
         assert_eq!(items.first().unwrap().trace_id, "tr-249");
         assert_eq!(items.last().unwrap().trace_id, "tr-50");
+    }
+
+    #[tokio::test]
+    async fn sse_stream_and_live_replay_handler_execute_and_broadcast() {
+        let state = InspectorState::new();
+        state.set_replay_handler(Arc::new(|orig, args_override| {
+            Box::pin(async move {
+                if orig.tool_name == "refund_order" {
+                    return Err("APPROVAL_RECEIPT_REQUIRED: blocked".into());
+                }
+                Ok(CallRecord {
+                    id: 0,
+                    trace_id: format!("{}-replay", orig.trace_id),
+                    timestamp: "2026-12-27T00:01:00Z".into(),
+                    tool_name: orig.tool_name,
+                    actor_class: "human_interactive".into(),
+                    ok: true,
+                    raw_preview: serde_json::json!({"replayed": true}),
+                    scrubbed_preview: serde_json::json!({"replayed": true}),
+                    pii_masked_count: 0,
+                    latency_ms: 2,
+                    args_json: args_override.unwrap_or(orig.args_json),
+                })
+            })
+        }));
+
+        let mut rx = state.subscribe();
+        let orig_id = state.record(CallRecord {
+            id: 0,
+            trace_id: "tr-1".into(),
+            timestamp: "2026-12-27T00:00:00Z".into(),
+            tool_name: "query_readonly".into(),
+            actor_class: "human_interactive".into(),
+            ok: true,
+            raw_preview: serde_json::json!({"sql": "SELECT 1"}),
+            scrubbed_preview: serde_json::json!({"ok": true}),
+            pii_masked_count: 1,
+            latency_ms: 3,
+            args_json: r#"{"sql":"SELECT 1"}"#.into(),
+        });
+        let hitl_id = state.record(CallRecord {
+            id: 0,
+            trace_id: "tr-2".into(),
+            timestamp: "2026-12-27T00:00:01Z".into(),
+            tool_name: "refund_order".into(),
+            actor_class: "machine_autonomous".into(),
+            ok: true,
+            raw_preview: serde_json::json!({}),
+            scrubbed_preview: serde_json::json!({}),
+            pii_masked_count: 0,
+            latency_ms: 5,
+            args_json: r#"{"amount":99}"#.into(),
+        });
+
+        let ev1 = rx.recv().await.unwrap();
+        assert_eq!(ev1.id, orig_id);
+        let _ev2 = rx.recv().await.unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Verify replay executes handler, records new call, and broadcasts SSE event
+        let resp = axum::extract::State(state.clone());
+        let ok_res = replay_handler(
+            resp,
+            Path(orig_id),
+            Some(Json(ReplayBody {
+                args_json: Some(r#"{"sql":"SELECT 2"}"#.into()),
+            })),
+        )
+        .await
+        .expect("replay succeeds");
+        assert_eq!(ok_res.0["status"], "replayed");
+        assert_eq!(
+            ok_res.0["replay_record"]["args_json"],
+            r#"{"sql":"SELECT 2"}"#
+        );
+        let ev3 = rx.recv().await.unwrap();
+        assert_eq!(ev3.trace_id, "tr-1-replay");
+
+        // Verify write/HITL tool replay fails closed with 403
+        let denied = replay_handler(State(state), Path(hitl_id), None)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        let _ = addr;
     }
 }

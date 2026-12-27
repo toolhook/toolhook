@@ -1222,6 +1222,34 @@ pub struct TunnelGrantTicket {
     pub exp: i64,
 }
 
+/// Per-tunnel protocol exposure toggles (`POL-03`). Disabled protocols return `404` at DP edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolToggles {
+    pub mcp: bool,
+    pub vapi: bool,
+    pub openapi: bool,
+}
+
+impl Default for ProtocolToggles {
+    fn default() -> Self {
+        Self {
+            mcp: true,
+            vapi: true,
+            openapi: true,
+        }
+    }
+}
+
+/// Signed offline-verifiable OAuth 2.1 access token claims (`th_at_<base64url>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthAccessClaims {
+    pub grant_id: String,
+    pub client_id: String,
+    pub tunnel_slug: String,
+    pub scopes: Vec<String>,
+    pub exp: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TunnelRouteEntry {
     pub tunnel_id: String,
@@ -1258,9 +1286,51 @@ pub struct TunnelRouteEntry {
     pub allowed_mtls_cert_sha256: Vec<String>,
     #[serde(default)]
     pub dedicated_relay_id: Option<String>,
+    #[serde(default)]
+    pub protocol_toggles: ProtocolToggles,
+    #[serde(default)]
+    pub workspace_monthly_call_subcap: Option<u64>,
+    #[serde(default)]
+    pub revoked_oauth_grant_ids: Vec<String>,
     pub scoped_token_hashes: Vec<String>,
     pub hitl_conditions: BTreeMap<String, HitlCondition>,
     pub signed_overlay: Option<SignedEnvelope<EdgeGuardrailOverlay>>,
+}
+
+impl Default for TunnelRouteEntry {
+    fn default() -> Self {
+        Self {
+            tunnel_id: String::new(),
+            org_id: String::new(),
+            workspace_id: String::new(),
+            slug: String::new(),
+            plan: "free".into(),
+            frozen: false,
+            max_response_bytes: 262_144,
+            monthly_call_limit: 5_000,
+            daily_egress_limit_bytes: 100 * 1024 * 1024,
+            rate_limit_rpm: 30,
+            token_diet_enabled: false,
+            async_voice_enabled: false,
+            require_auth: false,
+            require_approval_tools: Vec::new(),
+            allowed_cidrs: Vec::new(),
+            write_window_utc_hours: None,
+            auto_freeze_on_security_event: false,
+            custom_domains: Vec::new(),
+            abac_rules: Vec::new(),
+            max_delegation_depth: None,
+            private_rpc_enabled: false,
+            allowed_mtls_cert_sha256: Vec::new(),
+            dedicated_relay_id: None,
+            protocol_toggles: ProtocolToggles::default(),
+            workspace_monthly_call_subcap: None,
+            revoked_oauth_grant_ids: Vec::new(),
+            scoped_token_hashes: Vec::new(),
+            hitl_conditions: BTreeMap::new(),
+            signed_overlay: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1275,6 +1345,24 @@ pub struct RoutingSnapshot {
 mod tests {
     use super::*;
     use rand::rngs::OsRng;
+
+    #[test]
+    fn oauth_access_claims_envelope_roundtrip_and_keyring_verify() {
+        let sk = SigningKey::generate(&mut OsRng);
+        let ring = VerifyingKeyRing::from_single("k-oauth-1", sk.verifying_key());
+        let claims = OAuthAccessClaims {
+            grant_id: "01950000-0000-7000-8000-000000000001".into(),
+            client_id: "dcr_claude_1".into(),
+            tunnel_slug: "clinic-db".into(),
+            scopes: vec!["tools:read".into(), "tools:invoke".into()],
+            exp: 1_900_000_000,
+        };
+        let env = SignedEnvelope::sign("k-oauth-1", &sk, claims.clone()).unwrap();
+        let raw = serde_json::to_vec(&env).unwrap();
+        let decoded: SignedEnvelope<OAuthAccessClaims> = serde_json::from_slice(&raw).unwrap();
+        ring.verify_envelope(&decoded).unwrap();
+        assert_eq!(decoded.payload, claims);
+    }
 
     #[test]
     fn frame_codec_roundtrip_and_zero_rce_direction() {

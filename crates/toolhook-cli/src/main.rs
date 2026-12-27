@@ -197,6 +197,8 @@ enum Commands {
         inspector_url: String,
         #[arg(long, default_value_t = 20)]
         tail: usize,
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
@@ -239,6 +241,295 @@ fn parse_csv(raw: Option<String>) -> Vec<String> {
     .unwrap_or_default()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionOutcome {
+    GracefulStop,
+    Frozen,
+    Disconnected,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedCliBootstrap {
+    ticket: String,
+    tunnel_id: String,
+    slug: String,
+    cp_verify_key: Option<VerifyingKey>,
+    relays: Vec<(Option<String>, String, String)>, // (quic_addr, quic_sni, wss_url)
+}
+
+fn decode_verify_key_b64_cli(raw: &str) -> Option<VerifyingKey> {
+    let bytes = URL_SAFE_NO_PAD.decode(raw.trim()).ok()?;
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    VerifyingKey::from_bytes(&arr).ok()
+}
+
+fn decode_ticket_claims_cli(ticket_b64: &str) -> Option<toolhook_wire::TunnelGrantTicket> {
+    let bytes = URL_SAFE_NO_PAD.decode(ticket_b64.trim()).ok()?;
+    let env: toolhook_wire::SignedEnvelope<toolhook_wire::TunnelGrantTicket> =
+        serde_json::from_slice(&bytes).ok()?;
+    Some(env.payload)
+}
+
+fn default_bootstrap_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("TOOLHOOK_BOOTSTRAP_PATH") {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".toolhook").join("bootstrap.json")
+}
+
+fn resolve_cli_bootstrap(
+    explicit_ticket: Option<String>,
+    explicit_tid: Option<String>,
+    explicit_quic: Option<String>,
+    explicit_ws: Option<String>,
+    region: &str,
+) -> Option<ResolvedCliBootstrap> {
+    let file_json: Option<serde_json::Value> = std::fs::read_to_string(default_bootstrap_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+
+    let ticket = explicit_ticket
+        .or_else(|| std::env::var("TOOLHOOK_TICKET").ok())
+        .or_else(|| {
+            file_json
+                .as_ref()
+                .and_then(|v| v.get("ticket"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .filter(|s| !s.trim().is_empty())?;
+
+    let claims = decode_ticket_claims_cli(&ticket);
+    let tunnel_id = explicit_tid
+        .or_else(|| {
+            file_json
+                .as_ref()
+                .and_then(|v| v.get("tunnel_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .or_else(|| claims.as_ref().map(|c| c.tunnel_id.clone()))
+        .unwrap_or_else(|| "dev-local".into());
+    let slug = file_json
+        .as_ref()
+        .and_then(|v| v.get("slug"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| claims.as_ref().map(|c| c.slug.clone()))
+        .unwrap_or_else(|| tunnel_id.clone());
+
+    let cp_verify_key = std::env::var("TOOLHOOK_CP_PUBKEY_B64")
+        .ok()
+        .and_then(|s| decode_verify_key_b64_cli(&s))
+        .or_else(|| {
+            file_json
+                .as_ref()
+                .and_then(|v| v.get("cp_verify_key_b64"))
+                .and_then(|v| v.as_str())
+                .and_then(decode_verify_key_b64_cli)
+        });
+
+    let mut relays = Vec::new();
+    if let Some(ws) = explicit_ws {
+        let sni = explicit_quic
+            .as_deref()
+            .and_then(|hp| hp.split(':').next())
+            .or_else(|| {
+                ws.split("://")
+                    .nth(1)
+                    .and_then(|rest| rest.split(['/', ':']).next())
+            })
+            .unwrap_or("dp1.us-east.toolhook.dev")
+            .to_owned();
+        relays.push((explicit_quic.clone(), sni, ws));
+    } else if let Some(arr) = file_json
+        .as_ref()
+        .and_then(|v| v.get("relays"))
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if let Some(wss) = item.get("wss").and_then(|v| v.as_str()) {
+                let quic = item.get("quic").and_then(|v| v.as_str()).map(str::to_owned);
+                let sni = quic
+                    .as_deref()
+                    .and_then(|hp| hp.split(':').next())
+                    .or_else(|| {
+                        wss.split("://")
+                            .nth(1)
+                            .and_then(|rest| rest.split(['/', ':']).next())
+                    })
+                    .unwrap_or("dp1.us-east.toolhook.dev")
+                    .to_owned();
+                relays.push((quic, sni, wss.to_owned()));
+            }
+        }
+    }
+    if relays.is_empty() {
+        let ws = default_ws_for_region(region);
+        let sni = ws
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.split(['/', ':']).next())
+            .unwrap_or("dp1.us-east.toolhook.dev")
+            .to_owned();
+        relays.push((explicit_quic.clone(), sni, ws));
+    }
+
+    Some(ResolvedCliBootstrap {
+        ticket,
+        tunnel_id,
+        slug,
+        cp_verify_key,
+        relays,
+    })
+}
+
+fn maybe_detach_self(tunnel_id: &str, mode: &str, region: &str, json_mode: bool) -> bool {
+    if std::env::var("TOOLHOOK_DETACHED_CHILD").as_deref() == Ok("1") {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let dir = toolhook_cli::daemon::run_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let log_path = dir.join(format!("{tunnel_id}.log"));
+    let Ok(log_file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    else {
+        return false;
+    };
+    let Ok(log_err) = log_file.try_clone() else {
+        return false;
+    };
+    let child_args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--detach")
+        .collect();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(&child_args)
+        .env("TOOLHOOK_DETACHED_CHILD", "1")
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(log_err))
+        .stdin(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            let _ = toolhook_cli::daemon::write_daemon_record_in(
+                &dir,
+                tunnel_id,
+                pid,
+                mode,
+                region,
+                Some("http://127.0.0.1:4040".into()),
+                Some(log_path.display().to_string()),
+            );
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "daemon_started",
+                        "tunnel_id": tunnel_id,
+                        "pid": pid,
+                        "log_path": log_path.display().to_string()
+                    })
+                );
+            } else {
+                println!(
+                    "Started detached ToolHook daemon '{tunnel_id}' (pid={pid}, log={})",
+                    log_path.display()
+                );
+            }
+            true
+        }
+        Err(e) => {
+            emit_error(
+                json_mode,
+                "DETACH_SPAWN_FAILED",
+                e.to_string(),
+                "toolhook doctor",
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_and_run_with_failover(
+    boot: &ResolvedCliBootstrap,
+    local_cfg: LocalGuardrailConfig,
+    adapter: Arc<dyn UpstreamAdapter>,
+    inspector: InspectorState,
+    locale: Locale,
+    json_mode: bool,
+    private_services: Option<Arc<PrivateServiceAdapter>>,
+    insecure_skip_tls_verify: bool,
+) -> Result<(), String> {
+    let mut attempt: u32 = 0;
+    let mut relay_idx: usize = 0;
+    loop {
+        let (ref quic_opt, ref quic_sni, ref ws_url) = boot.relays[relay_idx % boot.relays.len()];
+        relay_idx = relay_idx.wrapping_add(1);
+
+        match connect_dual_stack(
+            quic_opt.as_deref(),
+            quic_sni,
+            ws_url,
+            &boot.ticket,
+            insecure_skip_tls_verify,
+        )
+        .await
+        {
+            Ok(conn) => {
+                attempt = 0;
+                match run_frame_tunnel_session_with_outcome(
+                    conn,
+                    &boot.tunnel_id,
+                    &boot.slug,
+                    local_cfg.clone(),
+                    boot.cp_verify_key,
+                    adapter.clone(),
+                    inspector.clone(),
+                    locale,
+                    json_mode,
+                    private_services.clone(),
+                )
+                .await?
+                {
+                    SessionOutcome::GracefulStop | SessionOutcome::Frozen => return Ok(()),
+                    SessionOutcome::Disconnected => {
+                        let backoff_secs = (1u64 << attempt.min(3)).min(8);
+                        attempt = attempt.saturating_add(1);
+                        if !json_mode {
+                            eprintln!(
+                                "Tunnel disconnected; reconnecting in {backoff_secs}s (next relay)..."
+                            );
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                    }
+                }
+            }
+            Err(e) => {
+                let backoff_secs = (1u64 << attempt.min(3)).min(8);
+                attempt = attempt.saturating_add(1);
+                if attempt > 6 && boot.relays.len() == 1 {
+                    return Err(e);
+                }
+                if !json_mode {
+                    eprintln!("Relay connect failed ({e}); retrying in {backoff_secs}s...");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_frame_tunnel_session(
     conn: FrameTunnelConn,
@@ -266,7 +557,7 @@ pub async fn run_frame_tunnel_session(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_frame_tunnel_session_with_private_services(
-    mut conn: FrameTunnelConn,
+    conn: FrameTunnelConn,
     tunnel_id: &str,
     local_cfg: LocalGuardrailConfig,
     cp_verify_key: Option<VerifyingKey>,
@@ -276,6 +567,35 @@ pub async fn run_frame_tunnel_session_with_private_services(
     json_mode: bool,
     private_services: Option<Arc<PrivateServiceAdapter>>,
 ) -> Result<(), String> {
+    let _ = run_frame_tunnel_session_with_outcome(
+        conn,
+        tunnel_id,
+        tunnel_id,
+        local_cfg,
+        cp_verify_key,
+        adapter,
+        inspector,
+        locale,
+        json_mode,
+        private_services,
+    )
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_frame_tunnel_session_with_outcome(
+    mut conn: FrameTunnelConn,
+    tunnel_id: &str,
+    public_slug: &str,
+    local_cfg: LocalGuardrailConfig,
+    cp_verify_key: Option<VerifyingKey>,
+    adapter: Arc<dyn UpstreamAdapter>,
+    inspector: InspectorState,
+    locale: Locale,
+    json_mode: bool,
+    private_services: Option<Arc<PrivateServiceAdapter>>,
+) -> Result<SessionOutcome, String> {
     let tools = adapter.manifest();
     let skills = adapter.skills();
     let mcp_capabilities = adapter.mcp_capabilities();
@@ -304,13 +624,96 @@ pub async fn run_frame_tunnel_session_with_private_services(
 
     let effective = Arc::new(Mutex::new(local_cfg.clone()));
     let frozen = Arc::new(AtomicBool::new(false));
+    // Local 60s sliding-window anomaly tracker emitting SecurityEvent (0x13) to DP (`SEC-05`)
+    let mut local_anomaly_win: std::collections::VecDeque<(i64, u32, u32, bool)> =
+        std::collections::VecDeque::new();
+    {
+        let replay_adapter = adapter.clone();
+        let replay_effective = effective.clone();
+        let replay_locale = locale;
+        inspector.set_replay_handler(Arc::new(move |orig, args_override| {
+            let replay_adapter = replay_adapter.clone();
+            let replay_effective = replay_effective.clone();
+            Box::pin(async move {
+                let cur_cfg = replay_effective.lock().unwrap().clone();
+                if cur_cfg
+                    .require_approval_tools
+                    .iter()
+                    .any(|t| t == &orig.tool_name)
+                {
+                    return Err(
+                        "APPROVAL_RECEIPT_REQUIRED: write/HITL tools cannot be replayed without fresh human approval"
+                            .into(),
+                    );
+                }
+                let args_json = args_override.unwrap_or(orig.args_json);
+                let trace_id = format!("{}-replay", orig.trace_id);
+                let invoke = ToolInvokePayload {
+                    identity: toolhook_wire::IdentityEnvelope {
+                        trace_id: trace_id.clone(),
+                        actor_class: toolhook_wire::ActorClass::HumanInteractive,
+                        human_principal: None,
+                        agent_principal: toolhook_wire::AgentPrincipal {
+                            platform: "local_inspector_replay".into(),
+                            client_id: None,
+                            token_label: Some("inspector".into()),
+                        },
+                        ingress_protocol: "local_inspector".into(),
+                        hitl_approval_receipt: None,
+                        extensions: std::collections::BTreeMap::new(),
+                    },
+                    tool_name: orig.tool_name.clone(),
+                    args_json: args_json.clone(),
+                    deadline_ms: cur_cfg.timeout_ms as u64,
+                };
+                let started = std::time::Instant::now();
+                match replay_adapter.call_tool(&invoke, &cur_cfg, replay_locale).await {
+                    Ok((raw, scrubbed, telemetry)) => Ok(CallRecord {
+                        id: 0,
+                        trace_id,
+                        timestamp: chrono::Utc::now().to_rfc3339(),
+                        tool_name: orig.tool_name,
+                        actor_class: "HumanInteractive".into(),
+                        ok: true,
+                        raw_preview: raw,
+                        scrubbed_preview: scrubbed,
+                        pii_masked_count: telemetry.pii_masked_count,
+                        latency_ms: started.elapsed().as_millis() as u32,
+                        args_json,
+                    }),
+                    Err(err) => Err(format!("{}: {err}", err.code())),
+                }
+            })
+        }));
+    }
     let mut ready_emitted = false;
     let transport_label = match conn.kind {
         TransportKind::Quic => "quic",
         TransportKind::WebSocket => "websocket",
     };
 
-    while let Some(frame) = conn.rx.recv().await {
+    let mut session_outcome = SessionOutcome::Disconnected;
+    loop {
+        let maybe_frame = tokio::select! {
+            f = conn.rx.recv() => f,
+            _ = tokio::signal::ctrl_c() => {
+                let bye = Frame::encode_cbor(
+                    FrameType::ClientGoodbye,
+                    0,
+                    &ClientGoodbyePayload {
+                        tunnel_id: tunnel_id.to_owned(),
+                        reason: "ctrl_c".into(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                let _ = conn.tx.send(bye).await;
+                session_outcome = SessionOutcome::GracefulStop;
+                break;
+            }
+        };
+        let Some(frame) = maybe_frame else {
+            break;
+        };
         match frame.frame_type {
             FrameType::SnapshotAck => {
                 let ack: SnapshotAckPayload = frame.decode_cbor().map_err(|e| e.to_string())?;
@@ -330,9 +733,10 @@ pub async fn run_frame_tunnel_session_with_private_services(
                         let event = serde_json::json!({
                             "event": "tunnel_ready",
                             "tunnel_id": tunnel_id,
+                            "slug": public_slug,
                             "transport": transport_label,
-                            "mcp_url": format!("https://{tunnel_id}.run.toolhook.dev/mcp"),
-                            "vapi_url": format!("https://{tunnel_id}.run.toolhook.dev/vapi"),
+                            "mcp_url": format!("https://{public_slug}.run.toolhook.dev/mcp"),
+                            "vapi_url": format!("https://{public_slug}.run.toolhook.dev/vapi"),
                             "inspector": "http://127.0.0.1:4040",
                             "read_only": effective.lock().unwrap().read_only,
                             "token_estimate": token_estimate
@@ -371,6 +775,7 @@ pub async fn run_frame_tunnel_session_with_private_services(
                 )
                 .map_err(|e| e.to_string())?;
                 let _ = conn.tx.send(bye).await;
+                session_outcome = SessionOutcome::Frozen;
                 break;
             }
             FrameType::ToolInvoke => {
@@ -523,6 +928,53 @@ pub async fn run_frame_tunnel_session_with_private_services(
                     .send(out)
                     .await
                     .map_err(|e| format!("failed to send TOOL_RESULT: {e}"))?;
+
+                // Evaluate local 60s sliding-window bulk-exfiltration & read-only violation spike
+                let now_s = chrono::Utc::now().timestamp();
+                while let Some((ts, _, _, _)) = local_anomaly_win.front() {
+                    if *ts < now_s - 60 {
+                        local_anomaly_win.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                local_anomaly_win.push_back((
+                    now_s,
+                    res.telemetry.rows_returned.unwrap_or(0),
+                    res.telemetry.pii_masked_count,
+                    res.telemetry.blocked_readonly,
+                ));
+                let mut rows_60s = 0u32;
+                let mut pii_60s = 0u32;
+                let mut ro_blocks_60s = 0u32;
+                for (_, r, p, ro) in &local_anomaly_win {
+                    rows_60s = rows_60s.saturating_add(*r);
+                    pii_60s = pii_60s.saturating_add(*p);
+                    if *ro {
+                        ro_blocks_60s = ro_blocks_60s.saturating_add(1);
+                    }
+                }
+                if rows_60s > 1_000 || ro_blocks_60s > 3 {
+                    let sec_ev = toolhook_wire::SecurityEventPayload {
+                        tunnel_id: tunnel_id.to_owned(),
+                        trace_id: res.trace_id.clone(),
+                        event_kind: "local_sliding_window_anomaly".into(),
+                        error_code: if ro_blocks_60s > 3 {
+                            "READONLY_VIOLATION_BURST".into()
+                        } else {
+                            "BULK_EXFILTRATION_60S".into()
+                        },
+                        redacted_detail: Some(format!(
+                            "rows_60s={rows_60s}, pii_60s={pii_60s}, readonly_blocks_60s={ro_blocks_60s}"
+                        )),
+                        rows_60s,
+                        pii_60s,
+                        auto_freeze: true,
+                    };
+                    if let Ok(ev_bytes) = Frame::encode_cbor(FrameType::SecurityEvent, 0, &sec_ev) {
+                        let _ = conn.tx.send(ev_bytes).await;
+                    }
+                }
             }
             FrameType::McpExtensionRpc => {
                 let rpc: McpExtensionRpcPayload = frame.decode_cbor().map_err(|e| e.to_string())?;
@@ -635,7 +1087,7 @@ pub async fn run_frame_tunnel_session_with_private_services(
         }
     }
 
-    Ok(())
+    Ok(session_outcome)
 }
 
 #[tokio::main]
@@ -873,7 +1325,9 @@ async fn main() {
             tunnel_id,
             detach,
         } => {
-            let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) else {
+            let Some(boot) =
+                resolve_cli_bootstrap(ticket, tunnel_id, relay_quic, relay_ws, &region)
+            else {
                 emit_error(
                     cli.json,
                     "RELAY_TICKET_MISSING",
@@ -881,8 +1335,9 @@ async fn main() {
                     "toolhook login",
                 );
             };
-            let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
-            let tid = tunnel_id.unwrap_or_else(|| "dev-local".into());
+            if detach && maybe_detach_self(&boot.tunnel_id, "connect", &region, cli.json) {
+                return;
+            }
             let mut cfg = LocalGuardrailConfig {
                 read_only,
                 ..LocalGuardrailConfig::default()
@@ -894,14 +1349,6 @@ async fn main() {
             let tbls = parse_csv(tables);
             if !tbls.is_empty() {
                 cfg.allowed_tables = Some(tbls);
-            }
-            if detach {
-                let run_dir = std::env::temp_dir().join("toolhook-run");
-                let _ = std::fs::create_dir_all(&run_dir);
-                let _ = std::fs::write(
-                    run_dir.join(format!("{tid}.pid")),
-                    std::process::id().to_string(),
-                );
             }
 
             let adapter: Arc<dyn UpstreamAdapter> = {
@@ -965,12 +1412,6 @@ async fn main() {
                 adapter
             };
 
-            let verify_key = std::env::var("TOOLHOOK_CP_PUBKEY_B64").ok().and_then(|s| {
-                let bytes = URL_SAFE_NO_PAD.decode(s).ok()?;
-                let arr: [u8; 32] = bytes.try_into().ok()?;
-                VerifyingKey::from_bytes(&arr).ok()
-            });
-
             let inspector = InspectorState::new();
             let insp_clone = inspector.clone();
             tokio::spawn(async move {
@@ -979,26 +1420,15 @@ async fn main() {
                 }
             });
 
-            let quic_sni = relay_quic
-                .as_deref()
-                .and_then(|hp| hp.split(':').next())
-                .unwrap_or("dp1.us-east.toolhook.dev");
-
-            let conn = match connect_dual_stack(
-                relay_quic.as_deref(),
-                quic_sni,
-                &ws_url,
-                &ticket_val,
+            if let Err(err) = connect_and_run_with_failover(
+                &boot,
+                cfg,
+                adapter,
+                inspector,
+                locale,
+                cli.json,
+                None,
                 insecure_skip_tls_verify,
-            )
-            .await
-            {
-                Ok(c) => c,
-                Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
-            };
-
-            if let Err(err) = run_frame_tunnel_session(
-                conn, &tid, cfg, verify_key, adapter, inspector, locale, cli.json,
             )
             .await
             {
@@ -1016,7 +1446,7 @@ async fn main() {
             relay_ws,
             ticket,
             tunnel_id,
-            detach: _,
+            detach,
         } => {
             if mcp.is_none() && openapi.is_none() {
                 emit_error(
@@ -1026,7 +1456,8 @@ async fn main() {
                     "toolhook expose --mcp \"npx @org/server\"",
                 );
             }
-            let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) else {
+            let Some(boot) = resolve_cli_bootstrap(ticket, tunnel_id, None, relay_ws, &region)
+            else {
                 emit_error(
                     cli.json,
                     "RELAY_TICKET_MISSING",
@@ -1034,6 +1465,9 @@ async fn main() {
                     "toolhook login",
                 );
             };
+            if detach && maybe_detach_self(&boot.tunnel_id, "expose", &region, cli.json) {
+                return;
+            }
             if let Some(spec_src) = openapi {
                 let spec_val: serde_json::Value =
                     if spec_src.starts_with("http://") || spec_src.starts_with("https://") {
@@ -1077,23 +1511,15 @@ async fn main() {
                 } else {
                     base_adapter
                 };
-                let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
-                let tid = tunnel_id.unwrap_or_else(|| "openapi-local".into());
-                let conn = match connect_dual_stack(
-                    None,
-                    "dp1.us-east.toolhook.dev",
-                    &ws_url,
-                    &ticket_val,
-                    false,
-                )
-                .await
-                {
-                    Ok(c) => c,
-                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
-                };
                 let inspector = InspectorState::new();
-                if let Err(err) = run_frame_tunnel_session(
-                    conn, &tid, cfg, None, adapter, inspector, locale, cli.json,
+                let insp_clone = inspector.clone();
+                tokio::spawn(async move {
+                    if let Ok(listener) = TcpListener::bind("127.0.0.1:4040").await {
+                        let _ = axum::serve(listener, build_router(insp_clone)).await;
+                    }
+                });
+                if let Err(err) = connect_and_run_with_failover(
+                    &boot, cfg, adapter, inspector, locale, cli.json, None, false,
                 )
                 .await
                 {
@@ -1126,23 +1552,15 @@ async fn main() {
                 } else {
                     base_adapter
                 };
-                let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
-                let tid = tunnel_id.unwrap_or_else(|| "stdio-local".into());
-                let conn = match connect_dual_stack(
-                    None,
-                    "dp1.us-east.toolhook.dev",
-                    &ws_url,
-                    &ticket_val,
-                    false,
-                )
-                .await
-                {
-                    Ok(c) => c,
-                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
-                };
                 let inspector = InspectorState::new();
-                if let Err(err) = run_frame_tunnel_session(
-                    conn, &tid, cfg, None, adapter, inspector, locale, cli.json,
+                let insp_clone = inspector.clone();
+                tokio::spawn(async move {
+                    if let Ok(listener) = TcpListener::bind("127.0.0.1:4040").await {
+                        let _ = axum::serve(listener, build_router(insp_clone)).await;
+                    }
+                });
+                if let Err(err) = connect_and_run_with_failover(
+                    &boot, cfg, adapter, inspector, locale, cli.json, None, false,
                 )
                 .await
                 {
@@ -1168,7 +1586,7 @@ async fn main() {
             region,
             relay_ws,
             ticket,
-            detach: _,
+            detach,
         } => {
             if let Some(enroll_token) = enroll {
                 let cp_base = cp_url
@@ -1340,14 +1758,6 @@ async fn main() {
                     "toolhook up --config ./examples/dental-clinic-vapi-readonly/toolhook.yaml",
                 ),
             };
-            let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) else {
-                emit_error(
-                    cli.json,
-                    "RELAY_TICKET_MISSING",
-                    tr(locale, MsgKey::CliErrorTicketMissing, &[]),
-                    "toolhook login",
-                );
-            };
             let local_cfg = yaml_cfg.guardrails.to_local_guardrail_config();
             let base_adapter: Arc<dyn UpstreamAdapter> = if let Some(dsn) = &yaml_cfg.upstream.dsn {
                 let lower = dsn.to_ascii_lowercase();
@@ -1467,20 +1877,23 @@ async fn main() {
             } else {
                 region.as_str()
             };
-            let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(eff_region));
-            let tid = yaml_cfg.tunnel_id.unwrap_or_else(|| "yaml-local".into());
-            let conn = match connect_dual_stack(
+            let Some(boot) = resolve_cli_bootstrap(
+                ticket,
+                yaml_cfg.tunnel_id.clone(),
                 None,
-                "dp1.us-east.toolhook.dev",
-                &ws_url,
-                &ticket_val,
-                false,
-            )
-            .await
-            {
-                Ok(c) => c,
-                Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+                relay_ws,
+                eff_region,
+            ) else {
+                emit_error(
+                    cli.json,
+                    "RELAY_TICKET_MISSING",
+                    tr(locale, MsgKey::CliErrorTicketMissing, &[]),
+                    "toolhook login",
+                );
             };
+            if detach && maybe_detach_self(&boot.tunnel_id, "up", eff_region, cli.json) {
+                return;
+            }
             let private_services = if yaml_cfg.private_services.is_empty() {
                 None
             } else {
@@ -1490,16 +1903,21 @@ async fn main() {
                 }
             };
             let inspector = InspectorState::new();
-            if let Err(err) = run_frame_tunnel_session_with_private_services(
-                conn,
-                &tid,
+            let insp_clone = inspector.clone();
+            tokio::spawn(async move {
+                if let Ok(listener) = TcpListener::bind("127.0.0.1:4040").await {
+                    let _ = axum::serve(listener, build_router(insp_clone)).await;
+                }
+            });
+            if let Err(err) = connect_and_run_with_failover(
+                &boot,
                 local_cfg,
-                None,
                 adapter,
                 inspector,
                 locale,
                 cli.json,
                 private_services,
+                false,
             )
             .await
             {
@@ -1705,7 +2123,56 @@ async fn main() {
         Commands::Logs {
             inspector_url,
             tail,
+            follow,
         } => {
+            if follow {
+                let events_url = format!("{}/api/events", inspector_url.trim_end_matches('/'));
+                let mut resp = match reqwest::Client::new().get(&events_url).send().await {
+                    Ok(r) => r,
+                    Err(e) => emit_error(
+                        cli.json,
+                        "INSPECTOR_UNREACHABLE",
+                        format!("Failed to stream SSE from {events_url}: {e}"),
+                        "toolhook status --json",
+                    ),
+                };
+                let mut buf = String::new();
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    buf.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(pos) = buf.find('\n') {
+                        let line = buf.drain(..=pos).collect::<String>();
+                        let trimmed = line.trim();
+                        if let Some(data) = trimmed.strip_prefix("data:") {
+                            let payload = data.trim();
+                            if !payload.is_empty() {
+                                if cli.json {
+                                    println!("{payload}");
+                                } else if let Ok(item) =
+                                    serde_json::from_str::<serde_json::Value>(payload)
+                                {
+                                    println!(
+                                        "{}  {}  ok={}  pii_masked={}  {}ms",
+                                        item.get("timestamp")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or(""),
+                                        item.get("tool_name")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or(""),
+                                        item.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                                        item.get("pii_masked_count")
+                                            .and_then(|v| v.as_u64())
+                                            .unwrap_or(0),
+                                        item.get("latency_ms")
+                                            .and_then(|v| v.as_u64())
+                                            .unwrap_or(0)
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             let url = format!("{}/api/calls", inspector_url.trim_end_matches('/'));
             let resp = match reqwest::Client::new().get(&url).send().await {
                 Ok(r) => r,

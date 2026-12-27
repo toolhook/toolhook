@@ -3,10 +3,12 @@ name = "toolhook-guardrails"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Deterministic local SQL dual-layer read-only locks, linear-time O(n) PII redaction, and loop circuit breakers."
 
 [dependencies]
-toolhook-wire = { path = "../toolhook-wire" }
 toolhook-i18n = { path = "../toolhook-i18n" }
 sqlparser = { workspace = true }
 regex = { workspace = true }
@@ -15,4 +17,3 @@ glob = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }

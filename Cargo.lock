@@ -1492,15 +1492,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "matchers"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
-dependencies = [
- "regex-automata",
-]
-
-[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1654,15 +1645,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nu-ansi-term"
-version = "0.50.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2420,15 +2402,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sharded-slab"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
-dependencies = [
- "lazy_static",
-]
-
-[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2671,15 +2644,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "thread_local"
-version = "1.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "time"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2849,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-check"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "reqwest",
@@ -2861,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2885,13 +2849,12 @@ dependencies = [
  "toolhook-mcp-bridge",
  "toolhook-wire",
  "tracing",
- "tracing-subscriber",
  "webpki-roots 0.26.11",
 ]
 
 [[package]]
 name = "toolhook-guardrails"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "glob",
@@ -2900,14 +2863,12 @@ dependencies = [
  "serde_json",
  "sqlparser",
  "thiserror 2.0.24",
- "tokio",
  "toolhook-i18n",
- "toolhook-wire",
 ]
 
 [[package]]
 name = "toolhook-i18n"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2915,10 +2876,10 @@ dependencies = [
 
 [[package]]
 name = "toolhook-inspector"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
- "chrono",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
@@ -2927,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-mcp-bridge"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2952,10 +2913,9 @@ dependencies = [
 
 [[package]]
 name = "toolhook-wire"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "ciborium",
  "ed25519-dalek",
  "glob",
@@ -3042,38 +3002,6 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
-dependencies = [
- "valuable",
-]
-
-[[package]]
-name = "tracing-log"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
-dependencies = [
- "log",
- "once_cell",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-subscriber"
-version = "0.3.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
-dependencies = [
- "matchers",
- "nu-ansi-term",
- "once_cell",
- "regex-automata",
- "sharded-slab",
- "smallvec",
- "thread_local",
- "tracing",
- "tracing-core",
- "tracing-log",
-]
 
 [[package]]
 name = "try-lock"
@@ -3206,12 +3134,6 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "valuable"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcpkg"

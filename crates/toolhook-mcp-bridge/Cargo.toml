@@ -3,6 +3,9 @@ name = "toolhook-mcp-bridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Upstream adapters for ToolHook Local Edge: cleanroom stdio MCP supervisor, OpenAPI Origin-pinned anti-SSRF guard, and read-only SQL adapter."
 
 [dependencies]
