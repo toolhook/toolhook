@@ -1,0 +1,13 @@
+# syntax=docker/dockerfile:1.7
+FROM rust:1.85-alpine AS builder
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --bin toolhook \
+    && strip /src/target/release/toolhook
+
+FROM scratch
+USER 65532:65532
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /src/target/release/toolhook /toolhook
+ENTRYPOINT ["/toolhook"]

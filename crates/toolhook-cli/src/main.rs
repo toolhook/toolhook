@@ -1,3 +1,5 @@
+pub mod transport;
+
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -7,23 +9,23 @@ use std::sync::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::{Parser, Subcommand};
 use ed25519_dalek::VerifyingKey;
-use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tokio::net::TcpListener;
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{client::IntoClientRequest, Message},
-};
 use toolhook_check::run_mcp_check;
 use toolhook_guardrails::SqlDialectKind;
 use toolhook_i18n::{tr, Locale, MsgKey};
 use toolhook_inspector::{build_router, CallRecord, InspectorState};
-use toolhook_mcp_bridge::{ReadOnlySqlPreviewAdapter, UpstreamAdapter};
-use toolhook_wire::{
-    ClientGoodbyePayload, Frame, FrameDirection, FrameType, GuardrailSummary,
-    GuardrailTelemetry, LocalGuardrailConfig, RegisterManifestPayload, SnapshotAckPayload,
-    ToolInvokePayload, ToolResultPayload,
+use toolhook_mcp_bridge::{
+    LocalSkillsVault, PostgresReadOnlyAdapter, ReadOnlySqlPreviewAdapter, SqliteReadOnlyAdapter,
+    UpstreamAdapter, WithSkillsAdapter,
 };
+use toolhook_wire::{
+    is_allowed_mcp_extension_method, ClientGoodbyePayload, Frame, FrameType, GuardrailSummary,
+    GuardrailTelemetry, LocalGuardrailConfig, McpExtensionResultPayload, McpExtensionRpcPayload,
+    RegisterManifestPayload, SnapshotAckPayload, ToolInvokePayload, ToolResultPayload,
+};
+
+use crate::transport::{connect_dual_stack, FrameTunnelConn, TransportKind};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -57,8 +59,18 @@ enum Commands {
         mask_columns: Option<String>,
         #[arg(long)]
         tables: Option<String>,
+        /// Mount a local SEP-2640 skills directory (SKILL.md folders, sandboxed + PII-scrubbed)
+        #[arg(long)]
+        skills: Option<PathBuf>,
+        /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
+        #[arg(long, default_value_t = true)]
+        auto_guardrail_skill: bool,
+        #[arg(long)]
+        relay_quic: Option<String>,
         #[arg(long)]
         relay_ws: Option<String>,
+        #[arg(long)]
+        insecure_skip_tls_verify: bool,
         #[arg(long)]
         ticket: Option<String>,
         #[arg(long)]
@@ -73,6 +85,10 @@ enum Commands {
         #[arg(long)]
         openapi: Option<String>,
         #[arg(long)]
+        skills: Option<PathBuf>,
+        #[arg(long, default_value_t = true)]
+        auto_guardrail_skill: bool,
+        #[arg(long)]
         relay_ws: Option<String>,
         #[arg(long)]
         ticket: Option<String>,
@@ -85,6 +101,16 @@ enum Commands {
     Up {
         #[arg(long)]
         enroll: Option<String>,
+        #[arg(long)]
+        cp_url: Option<String>,
+        #[arg(long)]
+        bootstrap_out: Option<PathBuf>,
+        #[arg(long)]
+        enroll_only: bool,
+        #[arg(long)]
+        skills: Option<PathBuf>,
+        #[arg(long, default_value_t = true)]
+        auto_guardrail_skill: bool,
         #[arg(long)]
         relay_ws: Option<String>,
         #[arg(long)]
@@ -117,17 +143,6 @@ fn emit_error(json_mode: bool, code: &str, message: String, fix_command: &str) -
     std::process::exit(1);
 }
 
-fn detect_dialect(dsn: &str) -> SqlDialectKind {
-    let lower = dsn.to_ascii_lowercase();
-    if lower.starts_with("mysql://") {
-        SqlDialectKind::MySql
-    } else if lower.starts_with("sqlite://") || lower.ends_with(".db") || lower.ends_with(".sqlite") {
-        SqlDialectKind::Sqlite
-    } else {
-        SqlDialectKind::Postgres
-    }
-}
-
 fn parse_csv(raw: Option<String>) -> Vec<String> {
     raw.map(|s| {
         s.split(',')
@@ -138,9 +153,9 @@ fn parse_csv(raw: Option<String>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub async fn run_ws_tunnel_loop(
-    relay_ws: &str,
-    ticket: &str,
+#[allow(clippy::too_many_arguments)]
+pub async fn run_frame_tunnel_session(
+    mut conn: FrameTunnelConn,
     tunnel_id: &str,
     local_cfg: LocalGuardrailConfig,
     cp_verify_key: Option<VerifyingKey>,
@@ -149,22 +164,9 @@ pub async fn run_ws_tunnel_loop(
     locale: Locale,
     json_mode: bool,
 ) -> Result<(), String> {
-    let mut req = relay_ws
-        .into_client_request()
-        .map_err(|e| format!("invalid relay ws url: {e}"))?;
-    req.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {ticket}")
-            .parse()
-            .map_err(|e| format!("invalid ticket header: {e}"))?,
-    );
-
-    let (ws_stream, _) = connect_async(req)
-        .await
-        .map_err(|e| format!("websocket connect failed: {e}"))?;
-    let (mut write, mut read) = ws_stream.split();
-
     let tools = adapter.manifest();
+    let skills = adapter.skills();
+    let mcp_capabilities = adapter.mcp_capabilities();
     let token_estimate: u32 = tools.iter().map(|t| t.estimated_tokens).sum();
     let manifest = RegisterManifestPayload {
         tunnel_id: tunnel_id.to_owned(),
@@ -178,33 +180,25 @@ pub async fn run_ws_tunnel_loop(
             max_rows: local_cfg.max_rows,
             timeout_ms: local_cfg.timeout_ms,
         },
+        skills,
+        mcp_capabilities,
     };
-    let manifest_bytes = Frame::encode_cbor(FrameType::RegisterManifest, 0, &manifest)
-        .map_err(|e| e.to_string())?;
-    write
-        .send(Message::Binary(manifest_bytes.into()))
+    let manifest_bytes =
+        Frame::encode_cbor(FrameType::RegisterManifest, 0, &manifest).map_err(|e| e.to_string())?;
+    conn.tx
+        .send(manifest_bytes)
         .await
         .map_err(|e| format!("failed to send REGISTER_MANIFEST: {e}"))?;
 
     let effective = Arc::new(Mutex::new(local_cfg.clone()));
     let frozen = Arc::new(AtomicBool::new(false));
     let mut ready_emitted = false;
+    let transport_label = match conn.kind {
+        TransportKind::Quic => "quic",
+        TransportKind::WebSocket => "websocket",
+    };
 
-    while let Some(msg_res) = read.next().await {
-        let msg = match msg_res {
-            Ok(m) => m,
-            Err(e) => return Err(format!("tunnel stream error: {e}")),
-        };
-        let Message::Binary(bin) = msg else {
-            if matches!(msg, Message::Close(_)) {
-                break;
-            }
-            continue;
-        };
-
-        let frame = Frame::decode(&bin, FrameDirection::CloudToEdge)
-            .map_err(|e| format!("Zero-RCE decoder rejected inbound frame: {e}"))?;
-
+    while let Some(frame) = conn.rx.recv().await {
         match frame.frame_type {
             FrameType::SnapshotAck => {
                 let ack: SnapshotAckPayload = frame.decode_cbor().map_err(|e| e.to_string())?;
@@ -224,6 +218,7 @@ pub async fn run_ws_tunnel_loop(
                         let event = serde_json::json!({
                             "event": "tunnel_ready",
                             "tunnel_id": tunnel_id,
+                            "transport": transport_label,
                             "mcp_url": format!("https://{tunnel_id}.run.toolhook.dev/mcp"),
                             "vapi_url": format!("https://{tunnel_id}.run.toolhook.dev/vapi"),
                             "inspector": "http://127.0.0.1:4040",
@@ -231,6 +226,12 @@ pub async fn run_ws_tunnel_loop(
                             "token_estimate": token_estimate
                         });
                         println!("{event}");
+                    } else {
+                        let msg_key = match conn.kind {
+                            TransportKind::Quic => MsgKey::CliTransportQuicConnected,
+                            TransportKind::WebSocket => MsgKey::CliTransportWsFallback,
+                        };
+                        println!("{}", tr(locale, msg_key, &[]));
                     }
                 }
             }
@@ -244,7 +245,7 @@ pub async fn run_ws_tunnel_loop(
                     },
                 )
                 .map_err(|e| e.to_string())?;
-                let _ = write.send(Message::Binary(pong.into())).await;
+                let _ = conn.tx.send(pong).await;
             }
             FrameType::ControlFreeze => {
                 frozen.store(true, Ordering::SeqCst);
@@ -257,7 +258,7 @@ pub async fn run_ws_tunnel_loop(
                     },
                 )
                 .map_err(|e| e.to_string())?;
-                let _ = write.send(Message::Binary(bye.into())).await;
+                let _ = conn.tx.send(bye).await;
                 break;
             }
             FrameType::ToolInvoke => {
@@ -273,12 +274,57 @@ pub async fn run_ws_tunnel_loop(
                     };
                     let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
                         .map_err(|e| e.to_string())?;
-                    let _ = write.send(Message::Binary(out.into())).await;
+                    let _ = conn.tx.send(out).await;
                     continue;
                 }
 
-                // Double-verify Ed25519 ApprovalReceipt if attached
-                if let (Some(receipt), Some(vk)) =
+                let cur_cfg = effective.lock().unwrap().clone();
+                let requires_receipt = cur_cfg
+                    .require_approval_tools
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&invoke.tool_name));
+                if requires_receipt {
+                    let (Some(receipt), Some(vk)) =
+                        (&invoke.identity.hitl_approval_receipt, &cp_verify_key)
+                    else {
+                        let res = ToolResultPayload {
+                            trace_id: invoke.identity.trace_id,
+                            ok: false,
+                            result_json: "{}".into(),
+                            error_code: Some("RECEIPT_REQUIRED".into()),
+                            error_message: Some(tr(
+                                locale,
+                                MsgKey::GuardrailReceiptRequired,
+                                &[("tool", &invoke.tool_name)],
+                            )),
+                            telemetry: GuardrailTelemetry::default(),
+                        };
+                        let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
+                            .map_err(|e| e.to_string())?;
+                        let _ = conn.tx.send(out).await;
+                        continue;
+                    };
+                    if let Err(err) = receipt.verify(
+                        vk,
+                        tunnel_id,
+                        &invoke.tool_name,
+                        &invoke.args_json,
+                        chrono::Utc::now().timestamp(),
+                    ) {
+                        let res = ToolResultPayload {
+                            trace_id: invoke.identity.trace_id,
+                            ok: false,
+                            result_json: "{}".into(),
+                            error_code: Some("RECEIPT_INVALID".into()),
+                            error_message: Some(err.to_string()),
+                            telemetry: GuardrailTelemetry::default(),
+                        };
+                        let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
+                            .map_err(|e| e.to_string())?;
+                        let _ = conn.tx.send(out).await;
+                        continue;
+                    }
+                } else if let (Some(receipt), Some(vk)) =
                     (&invoke.identity.hitl_approval_receipt, &cp_verify_key)
                 {
                     if let Err(err) = receipt.verify(
@@ -298,12 +344,10 @@ pub async fn run_ws_tunnel_loop(
                         };
                         let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
                             .map_err(|e| e.to_string())?;
-                        let _ = write.send(Message::Binary(out.into())).await;
+                        let _ = conn.tx.send(out).await;
                         continue;
                     }
                 }
-
-                let cur_cfg = effective.lock().unwrap().clone();
                 let res = match adapter.call_tool(&invoke, &cur_cfg, locale).await {
                     Ok((raw, scrubbed, telemetry)) => {
                         inspector.record(CallRecord {
@@ -322,7 +366,8 @@ pub async fn run_ws_tunnel_loop(
                         ToolResultPayload {
                             trace_id: invoke.identity.trace_id,
                             ok: true,
-                            result_json: serde_json::to_string(&scrubbed).unwrap_or_else(|_| "{}".into()),
+                            result_json: serde_json::to_string(&scrubbed)
+                                .unwrap_or_else(|_| "{}".into()),
                             error_code: None,
                             error_message: None,
                             telemetry,
@@ -343,10 +388,62 @@ pub async fn run_ws_tunnel_loop(
 
                 let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
                     .map_err(|e| e.to_string())?;
-                write
-                    .send(Message::Binary(out.into()))
+                conn.tx
+                    .send(out)
                     .await
                     .map_err(|e| format!("failed to send TOOL_RESULT: {e}"))?;
+            }
+            FrameType::McpExtensionRpc => {
+                let rpc: McpExtensionRpcPayload = frame.decode_cbor().map_err(|e| e.to_string())?;
+                let res = if frozen.load(Ordering::SeqCst) {
+                    McpExtensionResultPayload {
+                        trace_id: rpc.identity.trace_id,
+                        ok: false,
+                        result_json: "{}".into(),
+                        error_code: Some(-32003),
+                        error_message: Some(tr(locale, MsgKey::ApiErrorTunnelFrozen, &[])),
+                        telemetry: GuardrailTelemetry::default(),
+                    }
+                } else if !is_allowed_mcp_extension_method(&rpc.method) {
+                    McpExtensionResultPayload {
+                        trace_id: rpc.identity.trace_id,
+                        ok: false,
+                        result_json: "{}".into(),
+                        error_code: Some(-32601),
+                        error_message: Some(format!(
+                            "MCP extension method not allowed: {}",
+                            rpc.method
+                        )),
+                        telemetry: GuardrailTelemetry::default(),
+                    }
+                } else {
+                    let cur_cfg = effective.lock().unwrap().clone();
+                    match adapter.call_mcp_extension(&rpc, &cur_cfg, locale).await {
+                        Ok((val, telemetry)) => McpExtensionResultPayload {
+                            trace_id: rpc.identity.trace_id,
+                            ok: true,
+                            result_json: serde_json::to_string(&val)
+                                .unwrap_or_else(|_| "{}".into()),
+                            error_code: None,
+                            error_message: None,
+                            telemetry,
+                        },
+                        Err(err) => McpExtensionResultPayload {
+                            trace_id: rpc.identity.trace_id,
+                            ok: false,
+                            result_json: "{}".into(),
+                            error_code: Some(-32602),
+                            error_message: Some(err.to_string()),
+                            telemetry: GuardrailTelemetry::default(),
+                        },
+                    }
+                };
+                let out = Frame::encode_cbor(FrameType::McpExtensionResult, frame.stream_id, &res)
+                    .map_err(|e| e.to_string())?;
+                conn.tx
+                    .send(out)
+                    .await
+                    .map_err(|e| format!("failed to send MCP_EXTENSION_RESULT: {e}"))?;
             }
             _ => {}
         }
@@ -404,7 +501,10 @@ async fn main() {
                 println!("  clock_utc: {clock_utc}");
                 println!("  inspector_4040_available: {inspector_free}");
                 if !config_exists {
-                    println!("  note: {}", tr(locale, MsgKey::CliDoctorConfigMissing, &[]));
+                    println!(
+                        "  note: {}",
+                        tr(locale, MsgKey::CliDoctorConfigMissing, &[])
+                    );
                 }
             }
         }
@@ -413,7 +513,11 @@ async fn main() {
             read_only,
             mask_columns,
             tables,
+            skills,
+            auto_guardrail_skill,
+            relay_quic,
             relay_ws,
+            insecure_skip_tls_verify,
             ticket,
             tunnel_id,
             detach,
@@ -426,7 +530,8 @@ async fn main() {
                     "toolhook login",
                 );
             };
-            let ws_url = relay_ws.unwrap_or_else(|| "wss://dp1.us-east.toolhook.dev/v1/tunnel".into());
+            let ws_url =
+                relay_ws.unwrap_or_else(|| "wss://dp1.us-east.toolhook.dev/v1/tunnel".into());
             let tid = tunnel_id.unwrap_or_else(|| "dev-local".into());
             let mut cfg = LocalGuardrailConfig {
                 read_only,
@@ -443,8 +548,58 @@ async fn main() {
             if detach {
                 let run_dir = std::env::temp_dir().join("toolhook-run");
                 let _ = std::fs::create_dir_all(&run_dir);
-                let _ = std::fs::write(run_dir.join(format!("{tid}.pid")), std::process::id().to_string());
+                let _ = std::fs::write(
+                    run_dir.join(format!("{tid}.pid")),
+                    std::process::id().to_string(),
+                );
             }
+
+            let adapter: Arc<dyn UpstreamAdapter> = {
+                let lower = dsn.to_ascii_lowercase();
+                if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+                    match PostgresReadOnlyAdapter::connect(
+                        &dsn,
+                        cfg.max_inflight as usize,
+                        cfg.rate_limit_rpm,
+                        locale,
+                    )
+                    .await
+                    {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => {
+                            emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor");
+                        }
+                    }
+                } else if lower.starts_with("sqlite://")
+                    || lower.ends_with(".db")
+                    || lower.ends_with(".sqlite")
+                {
+                    let path = dsn.strip_prefix("sqlite://").unwrap_or(&dsn);
+                    match SqliteReadOnlyAdapter::open_readonly(path, cfg.rate_limit_rpm, locale) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => {
+                            emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor");
+                        }
+                    }
+                } else {
+                    Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
+                }
+            };
+
+            let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill {
+                let vault = match LocalSkillsVault::load(
+                    skills.as_deref(),
+                    &cfg,
+                    &adapter.manifest(),
+                    auto_guardrail_skill,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                };
+                Arc::new(WithSkillsAdapter::new(adapter, vault))
+            } else {
+                adapter
+            };
 
             let verify_key = std::env::var("TOOLHOOK_CP_PUBKEY_B64").ok().and_then(|s| {
                 let bytes = URL_SAFE_NO_PAD.decode(s).ok()?;
@@ -460,19 +615,26 @@ async fn main() {
                 }
             });
 
-            let adapter: Arc<dyn UpstreamAdapter> =
-                Arc::new(ReadOnlySqlPreviewAdapter::new(detect_dialect(&dsn)));
+            let quic_sni = relay_quic
+                .as_deref()
+                .and_then(|hp| hp.split(':').next())
+                .unwrap_or("dp1.us-east.toolhook.dev");
 
-            if let Err(err) = run_ws_tunnel_loop(
+            let conn = match connect_dual_stack(
+                relay_quic.as_deref(),
+                quic_sni,
                 &ws_url,
                 &ticket_val,
-                &tid,
-                cfg,
-                verify_key,
-                adapter,
-                inspector,
-                locale,
-                cli.json,
+                insecure_skip_tls_verify,
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+            };
+
+            if let Err(err) = run_frame_tunnel_session(
+                conn, &tid, cfg, verify_key, adapter, inspector, locale, cli.json,
             )
             .await
             {
@@ -495,21 +657,187 @@ async fn main() {
                 "toolhook login",
             );
         }
-        Commands::Up { enroll, .. } => {
-            if enroll.is_some() {
+        Commands::Up {
+            enroll,
+            cp_url,
+            bootstrap_out,
+            enroll_only,
+            skills,
+            auto_guardrail_skill,
+            relay_ws,
+            ticket,
+            detach: _,
+        } => {
+            if let Some(enroll_token) = enroll {
+                let cp_base = cp_url
+                    .or_else(|| std::env::var("TOOLHOOK_CP_URL").ok())
+                    .unwrap_or_else(|| "https://api.toolhook.dev".into());
+                let endpoint = format!("{}/v1/enroll/exchange", cp_base.trim_end_matches('/'));
+                let http = reqwest::Client::new();
+                let resp = match http
+                    .post(&endpoint)
+                    .header("Accept-Language", locale.code())
+                    .json(&serde_json::json!({ "token": enroll_token }))
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => emit_error(
+                        cli.json,
+                        "ENROLL_NETWORK_ERROR",
+                        e.to_string(),
+                        "toolhook doctor",
+                    ),
+                };
+                if !resp.status().is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    emit_error(
+                        cli.json,
+                        "ENROLL_REJECTED",
+                        format!("Enrollment token rejected: {body}"),
+                        "Request a fresh enrollment link from your Workspace admin.",
+                    );
+                }
+                let data: serde_json::Value = match resp.json().await {
+                    Ok(v) => v,
+                    Err(e) => emit_error(
+                        cli.json,
+                        "ENROLL_BAD_RESPONSE",
+                        e.to_string(),
+                        "toolhook doctor",
+                    ),
+                };
+
+                let out_path = bootstrap_out.unwrap_or_else(|| {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+                    PathBuf::from(home).join(".toolhook").join("bootstrap.json")
+                });
+                if let Some(parent) = out_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(serialized) = serde_json::to_vec_pretty(&data) {
+                    let _ = std::fs::write(&out_path, serialized);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &out_path,
+                            std::fs::Permissions::from_mode(0o600),
+                        );
+                    }
+                }
+
+                let tid = data
+                    .get("tunnel_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let wid = data
+                    .get("workspace_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "enrolled",
+                            "tunnel_id": tid,
+                            "workspace_id": wid,
+                            "mcp_url": data.get("mcp_url"),
+                            "vapi_url": data.get("vapi_url"),
+                            "bootstrap_path": out_path.to_string_lossy()
+                        })
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        tr(
+                            locale,
+                            MsgKey::CliEnrollSuccess,
+                            &[("tunnel_id", tid), ("workspace_id", wid)]
+                        )
+                    );
+                    println!("  bootstrap: {}", out_path.display());
+                }
+
+                if enroll_only {
+                    return;
+                }
+
+                let Some(enrolled_ticket) = data
+                    .get("ticket")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                else {
+                    emit_error(
+                        cli.json,
+                        "ENROLL_MISSING_TICKET",
+                        "Server omitted ticket.".into(),
+                        "toolhook doctor",
+                    );
+                };
+                let ws_target = relay_ws
+                    .or_else(|| {
+                        data.pointer("/relays/0/wss")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "wss://dp1.us-east.toolhook.dev/v1/tunnel".into());
+                let conn = match connect_dual_stack(
+                    None,
+                    "dp1.us-east.toolhook.dev",
+                    &ws_target,
+                    &enrolled_ticket,
+                    false,
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+                };
+                let base_adapter: Arc<dyn UpstreamAdapter> =
+                    Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres));
+                let default_cfg = LocalGuardrailConfig::default();
+                let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
+                {
+                    let vault = match LocalSkillsVault::load(
+                        skills.as_deref(),
+                        &default_cfg,
+                        &base_adapter.manifest(),
+                        auto_guardrail_skill,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                    Arc::new(WithSkillsAdapter::new(base_adapter, vault))
+                } else {
+                    base_adapter
+                };
+                let inspector = InspectorState::new();
+                if let Err(err) = run_frame_tunnel_session(
+                    conn,
+                    tid,
+                    default_cfg,
+                    None,
+                    adapter,
+                    inspector,
+                    locale,
+                    cli.json,
+                )
+                .await
+                {
+                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                }
+                return;
+            }
+            if ticket.is_none() {
                 emit_error(
                     cli.json,
-                    "ENROLL_PREVIEW",
-                    "Enrollment handshake arrives in v0.1.0-beta.1.".into(),
-                    "toolhook doctor",
+                    "RELAY_TICKET_MISSING",
+                    tr(locale, MsgKey::CliErrorTicketMissing, &[]),
+                    "toolhook login",
                 );
             }
-            emit_error(
-                cli.json,
-                "RELAY_TICKET_MISSING",
-                tr(locale, MsgKey::CliErrorTicketMissing, &[]),
-                "toolhook login",
-            );
+            let _ = relay_ws;
         }
         Commands::Pause { tunnel_id } => {
             if cli.json {

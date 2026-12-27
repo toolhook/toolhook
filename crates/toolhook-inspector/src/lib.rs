@@ -115,35 +115,64 @@ async fn index_handler(headers: HeaderMap, Query(q): Query<LangQuery>) -> Html<S
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>{title}</title>
   <style>
-    body{{margin:0;background:#09090b;color:#fafafa;font:14px/1.5 ui-sans-serif,system-ui,sans-serif;padding:24px}}
-    .wrap{{max-width:1040px;margin:0 auto}}
-    h1{{margin:0 0 6px;font-size:20px;color:#34d399}}
-    p.sub{{margin:0 0 20px;color:#a1a1aa;font-size:13px}}
-    .row{{border:1px solid #27272a;background:#111115;border-radius:10px;padding:14px;margin-bottom:10px}}
-    .meta{{display:flex;justify-content:space-between;align-items:center;gap:8px;font-family:ui-monospace,monospace;font-size:12px;color:#d4d4d8}}
-    button{{background:#10b981;color:#052e16;border:none;border-radius:6px;padding:5px 10px;font-weight:700;cursor:pointer}}
-    pre{{background:#0d1117;border:1px solid #27272a;border-radius:6px;padding:10px;overflow:auto;font-size:12px}}
-    .cols{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}}
+    :root{{--bg:#09090b;--elev:#111115;--border:#27272a;--fg:#fafafa;--muted:#a1a1aa;--em:#34d399;--embg:rgba(16,185,129,.14)}}
+    *{{box-sizing:border-box}}
+    body{{margin:0;background:var(--bg);color:var(--fg);font:13.5px/1.5 ui-sans-serif,system-ui,sans-serif;padding:24px}}
+    .wrap{{max-width:1100px;margin:0 auto}}
+    .top{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}}
+    h1{{margin:0 0 4px;font-size:20px;color:var(--em)}}
+    p.sub{{margin:0;color:var(--muted);font-size:12.5px}}
+    .filter{{background:var(--elev);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 12px;width:280px;font-size:13px}}
+    .row{{border:1px solid var(--border);background:var(--elev);border-radius:12px;padding:14px;margin-bottom:10px}}
+    .meta{{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:12px}}
+    .pills{{display:flex;gap:6px;align-items:center;flex-wrap:wrap}}
+    .pill{{padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid var(--border);color:var(--muted);background:#17171f}}
+    .pill-ok{{border-color:rgba(16,185,129,.35);color:var(--em);background:var(--embg)}}
+    button{{background:#10b981;color:#052e16;border:none;border-radius:7px;padding:5px 11px;font-weight:700;cursor:pointer;font-size:12px}}
+    button:hover{{background:var(--em)}}
+    pre{{background:#0d1117;border:1px solid var(--border);border-radius:8px;padding:10px;overflow:auto;font-size:11.5px;margin:4px 0 0}}
+    .cols{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}}
+    small{{color:var(--muted);font-size:11px;font-weight:600}}
+    #toast{{position:fixed;bottom:18px;right:18px;background:#052e16;color:#bbf7d0;border:1px solid rgba(16,185,129,.5);padding:8px 14px;border-radius:8px;font-weight:600;display:none}}
+    @media(max-width:760px){{.cols{{grid-template-columns:1fr}}}}
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>{title}</h1>
-    <p class="sub">{subtitle}</p>
+    <div class="top">
+      <div><h1>{title}</h1><p class="sub">{subtitle}</p></div>
+      <input id="q" class="filter" placeholder="Filter by tool, actor, trace ID..." oninput="render()" />
+    </div>
     <div id="list">{empty_label}</div>
   </div>
+  <div id="toast"></div>
   <script>
-    async function load(){{
-      const r=await fetch('/api/calls');const items=await r.json();
+    let allItems=[];
+    function showToast(m){{const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200);}}
+    function esc(s){{return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}}
+    async function replay(id){{const r=await fetch('/api/replay/'+id,{{method:'POST'}});showToast(r.ok?'Queued replay for #'+id:'Replay failed');}}
+    function render(){{
+      const q=(document.getElementById('q').value||'').trim().toLowerCase();
+      const items=allItems.filter(i=>(i.tool_name+' '+i.actor_class+' '+i.trace_id).toLowerCase().includes(q));
       const el=document.getElementById('list');
       if(!items.length){{el.textContent={empty_json};return;}}
       el.innerHTML=items.map(i=>`<div class="row">
-        <div class="meta"><span>#${{i.id}} · ${{i.tool_name}} · ${{i.actor_class}} · ${{i.pii_masked_count}} masked · ${{i.latency_ms}}ms</span>
-        <button onclick="fetch('/api/replay/${{i.id}}',{{method:'POST'}}).then(load)">{replay_label}</button></div>
-        <div class="cols"><div><small>Local Raw</small><pre>${{JSON.stringify(i.raw_preview,null,2)}}</pre></div>
-        <div><small>Scrubbed Sent to Tunnel</small><pre>${{JSON.stringify(i.scrubbed_preview,null,2)}}</pre></div></div>
+        <div class="meta">
+          <div class="pills">
+            <span class="pill pill-ok">#${{i.id}} ${{esc(i.tool_name)}}</span>
+            <span class="pill">${{esc(i.actor_class)}}</span>
+            <span class="pill">${{i.pii_masked_count}} PII masked</span>
+            <span class="pill">${{i.latency_ms}}ms</span>
+          </div>
+          <button onclick="replay(${{i.id}})">{replay_label}</button>
+        </div>
+        <div class="cols">
+          <div><small>Local Raw (never leaves machine)</small><pre>${{esc(JSON.stringify(i.raw_preview,null,2))}}</pre></div>
+          <div><small>Scrubbed Sent to Tunnel</small><pre>${{esc(JSON.stringify(i.scrubbed_preview,null,2))}}</pre></div>
+        </div>
       </div>`).join('');
     }}
+    async function load(){{const r=await fetch('/api/calls');allItems=await r.json();render();}}
     load();setInterval(load,2500);
   </script>
 </body>

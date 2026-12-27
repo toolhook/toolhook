@@ -75,7 +75,10 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
         detail: if https_ok {
             "HTTPS enabled".into()
         } else {
-            format!("Protocol is {} — Claude Web / ChatGPT require HTTPS", target.scheme())
+            format!(
+                "Protocol is {} — Claude Web / ChatGPT require HTTPS",
+                target.scheme()
+            )
         },
     });
 
@@ -105,7 +108,9 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
                 checks.push(CheckItem {
                     name: "reachability".into(),
                     status: CheckStatus::Ok,
-                    detail: format!("HTTP 401 auth challenge (WWW-Authenticate present: {has_www_auth})"),
+                    detail: format!(
+                        "HTTP 401 auth challenge (WWW-Authenticate present: {has_www_auth})"
+                    ),
                 });
             } else if res.status().is_success() {
                 checks.push(CheckItem {
@@ -135,7 +140,10 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
         .request(reqwest::Method::OPTIONS, target.as_str())
         .header("origin", "https://claude.ai")
         .header("access-control-request-method", "POST")
-        .header("access-control-request-headers", "authorization, content-type")
+        .header(
+            "access-control-request-headers",
+            "authorization, content-type",
+        )
         .send()
         .await
     {
@@ -158,7 +166,12 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
             },
             detail: allow_origin
                 .map(|o| format!("Access-Control-Allow-Origin: {o}"))
-                .unwrap_or_else(|| format!("Missing Access-Control-Allow-Origin (HTTP {})", opt_res.status())),
+                .unwrap_or_else(|| {
+                    format!(
+                        "Missing Access-Control-Allow-Origin (HTTP {})",
+                        opt_res.status()
+                    )
+                }),
         });
         checks.push(CheckItem {
             name: "cors_expose_headers".into(),
@@ -272,7 +285,10 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
 
 fn finalize(target_url: String, checks: Vec<CheckItem>) -> CheckReport {
     let total = checks.len().max(1);
-    let ok_count = checks.iter().filter(|c| c.status == CheckStatus::Ok).count();
+    let ok_count = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Ok)
+        .count();
     let passed = !checks
         .iter()
         .any(|c| matches!(c.status, CheckStatus::Warn | CheckStatus::Fail));

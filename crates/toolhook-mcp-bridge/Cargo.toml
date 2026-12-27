@@ -16,3 +16,8 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
+tokio-postgres = { workspace = true }
+rusqlite = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+regex = "1.11"

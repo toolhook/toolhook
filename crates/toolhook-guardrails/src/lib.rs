@@ -64,12 +64,7 @@ const MYSQL_BLOCKED_FUNCS: &[&str] = &[
     "sys_eval",
 ];
 
-const SQLITE_BLOCKED_FUNCS: &[&str] = &[
-    "load_extension",
-    "fts3_tokenizer",
-    "writefile",
-    "edit",
-];
+const SQLITE_BLOCKED_FUNCS: &[&str] = &["load_extension", "fts3_tokenizer", "writefile", "edit"];
 
 struct SafetyVisitor<'a> {
     dialect: SqlDialectKind,
@@ -105,10 +100,19 @@ impl<'a> Visitor for SafetyVisitor<'a> {
                 ControlFlow::Break(())
             }
             other => {
-                let kind = format!("{other:?}").split('{').next().unwrap_or("WRITE").trim().to_owned();
+                let kind = format!("{other:?}")
+                    .split('{')
+                    .next()
+                    .unwrap_or("WRITE")
+                    .trim()
+                    .to_owned();
                 self.blocked_err = Some(GuardrailError::SqlBlocked {
                     code: "SQL_WRITE_BLOCKED",
-                    message: tr(self.locale, MsgKey::GuardrailSqlWriteBlocked, &[("stmt", &kind)]),
+                    message: tr(
+                        self.locale,
+                        MsgKey::GuardrailSqlWriteBlocked,
+                        &[("stmt", &kind)],
+                    ),
                 });
                 ControlFlow::Break(())
             }
@@ -118,7 +122,8 @@ impl<'a> Visitor for SafetyVisitor<'a> {
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
-                self.cte_names.insert(cte.alias.name.value.to_ascii_lowercase());
+                self.cte_names
+                    .insert(cte.alias.name.value.to_ascii_lowercase());
             }
         }
         ControlFlow::Continue(())
@@ -129,7 +134,12 @@ impl<'a> Visitor for SafetyVisitor<'a> {
             let full = name
                 .0
                 .last()
-                .map(|part| part.to_string().trim_matches('"').trim_matches('`').to_ascii_lowercase())
+                .map(|part| {
+                    part.to_string()
+                        .trim_matches('"')
+                        .trim_matches('`')
+                        .to_ascii_lowercase()
+                })
                 .unwrap_or_default();
             if !full.is_empty() {
                 self.referenced_tables.insert(full);
@@ -338,7 +348,10 @@ fn clamp_limit(query: &mut Query, max_rows: u32) {
             query.limit = Some(cap_expr);
         }
         Some(expr) => {
-            if extract_u64(expr).map(|n| n > max_rows as u64).unwrap_or(true) {
+            if extract_u64(expr)
+                .map(|n| n > max_rows as u64)
+                .unwrap_or(true)
+            {
                 *expr = cap_expr;
             }
         }
@@ -347,10 +360,7 @@ fn clamp_limit(query: &mut Query, max_rows: u32) {
 
 fn extract_u64(expr: &ast::Expr) -> Option<u64> {
     match expr {
-        ast::Expr::Value(v) => match v {
-            ast::Value::Number(s, _) => s.parse::<u64>().ok(),
-            _ => None,
-        },
+        ast::Expr::Value(ast::Value::Number(s, _)) => s.parse::<u64>().ok(),
         _ => None,
     }
 }
@@ -385,7 +395,15 @@ impl PiiScrubber {
             .filter_map(|c| Pattern::new(&c.to_ascii_lowercase()).ok())
             .collect();
         let secret_prefixes = AhoCorasick::new([
-            "sk-", "AKIA", "ghp_", "xoxb-", "AIza", "postgres://", "postgresql://", "mysql://", "eyJ",
+            "sk-",
+            "AKIA",
+            "ghp_",
+            "xoxb-",
+            "AIza",
+            "postgres://",
+            "postgresql://",
+            "mysql://",
+            "eyJ",
         ])
         .expect("static patterns compile");
 
@@ -431,7 +449,9 @@ impl PiiScrubber {
 
     fn scrub_value(&self, value: &Value, current_key: Option<&str>, count: &mut u32) -> Value {
         if let Some(key) = current_key {
-            if self.matches_column(key) && !matches!(value, Value::Null | Value::Object(_) | Value::Array(_)) {
+            if self.matches_column(key)
+                && !matches!(value, Value::Null | Value::Object(_) | Value::Array(_))
+            {
                 *count += 1;
                 return self.mask_scalar_column(key, value);
             }
@@ -711,8 +731,15 @@ mod tests {
             "SELECT dblink('host=evil', 'SELECT 1')",
         ] {
             assert!(
-                validate_and_rewrite_sql(bad, SqlDialectKind::Postgres, None, 100, 5000, Locale::En)
-                    .is_err(),
+                validate_and_rewrite_sql(
+                    bad,
+                    SqlDialectKind::Postgres,
+                    None,
+                    100,
+                    5000,
+                    Locale::En
+                )
+                .is_err(),
                 "expected blocked: {bad}"
             );
         }
@@ -785,7 +812,10 @@ mod tests {
         let s = scrubbed.to_string();
         assert!(!s.contains("123-45-6789"));
         assert!(!s.contains("4111-1111-1111-1111"));
-        assert!(s.contains("4111-1111-1111-1112"), "non-Luhn order ID must not false-positive");
+        assert!(
+            s.contains("4111-1111-1111-1112"),
+            "non-Luhn order ID must not false-positive"
+        );
         assert!(!s.contains("alice@acme.com"));
         assert!(!s.contains("234-5678"));
         assert!(!s.contains("admin:pw"));

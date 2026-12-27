@@ -40,5 +40,20 @@
   "inspector.title": "ToolHook Local Inspector",
   "inspector.subtitle": "Loopback-only debugging & raw vs. scrubbed comparison (127.0.0.1:4040)",
   "inspector.replay": "Replay",
-  "inspector.empty": "Waiting for tool invocations over the encrypted tunnel..."
+  "inspector.empty": "Waiting for tool invocations over the encrypted tunnel...",
+  "auth.otp.cooldown": "Please wait {seconds}s before requesting another login code.",
+  "auth.otp.invalid": "Invalid or expired verification code.",
+  "auth.mfa.required": "Multi-factor authentication verification is required for this action.",
+  "auth.mfa.invalid": "Invalid authenticator or recovery code.",
+  "auth.sybil.free_org_limit": "Each account is limited to 1 Free Organization. Upgrade your plan to create additional organizations.",
+  "cli.transport.quic_connected": "Connected to relay via QUIC (UDP) ALPN toolhook-tunnel/1.",
+  "cli.transport.ws_fallback": "Fell back to WebSocket (TCP) tunnel transport.",
+  "bridge.db.connect_failed": "Failed to connect to database: {reason}",
+  "bridge.table.not_allowed": "Table '{table}' is outside the allowed table list.",
+  "guardrail.receipt_required": "Blocked: tool '{tool}' requires a human-signed Ed25519 ApprovalReceipt.",
+  "hitl.card.title": "Approval required for {tool} on tunnel {tunnel}",
+  "hitl.quota_exceeded": "Monthly HITL approval quota reached for your plan (fail-closed).",
+  "share.passcode_required": "A 6-digit passcode is required to view this portal.",
+  "share.passcode_invalid": "Invalid passcode ({remaining} attempts remaining before link self-destructs).",
+  "cli.enroll.success": "Enrolled tunnel {tunnel_id} into workspace {workspace_id}."
 }

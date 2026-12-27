@@ -1,34 +1,66 @@
 ---
-name: toolhook
-description: Expose private databases, local stdio MCP servers, and internal OpenAPI services to Cloud AI Agents (Claude Web/iOS, ChatGPT, Vapi, n8n Cloud) with read-only locks, local PII scrubbing, OAuth 2.1 DCR, and Telegram HITL approvals.
+name: toolhook-skill
+description: Connect private databases, local stdio MCP servers, internal OpenAPI services, and SEP-2640 SKILL.md directories to Cloud AI Agents (Claude Web/iOS, ChatGPT, Cursor Cloud, Vapi, Retell, n8n Cloud) using the Apache-2.0 ToolHook Local Edge CLI.
 ---
 
-# ToolHook Agent Skill
+# ToolHook Local Edge Skill
 
-Use the `toolhook` CLI with `--json` and `--detach` so commands return structured NDJSON immediately without blocking.
+Use this skill whenever you need to diagnose a remote MCP OAuth 2.1 endpoint, expose a private database or local tool safely over an outbound zero-port tunnel, or enroll a server into a ToolHook Agency Workspace.
 
-## Diagnostic Check (No Auth Required)
+## Safety Rules (Mandatory)
+
+1. Always pass `--json` so you parse deterministic NDJSON events instead of scraping text.
+2. Always keep `--read-only` enabled unless the user explicitly asks to expose write tools (and pair write tools with Telegram/Slack mobile HITL approval).
+3. Never echo database passwords, bearer tokens, or private keys in chat output.
+4. When a command exits non-zero, read its JSON `error_code` and run or surface `fix_command`.
+
+## Core Workflows
+
+### 1. Diagnose a Remote MCP Endpoint (Zero Login Required)
 
 ```bash
 npx toolhook check https://example.com/mcp --json
 ```
 
-## Local Environment Check
+Verifies HTTPS, reachability, CORS `OPTIONS`, `Access-Control-Expose-Headers` (`WWW-Authenticate`, `Mcp-Session-Id`, `MCP-Protocol-Version`), RFC 9728, RFC 8414 PKCE `S256`, and RFC 7591 DCR.
+
+### 2. Local Environment Readiness Check
 
 ```bash
-toolhook doctor --json
+npx toolhook doctor --json
 ```
 
-## Connect a Private Database Safely
+### 3. Connect a Read-Only Database + Local SOP Skills (`SEP-2640`)
 
 ```bash
-toolhook connect postgres://readonly@127.0.0.1:5432/prod \
+npx toolhook connect postgres://readonly@127.0.0.1:5432/prod \
   --read-only \
-  --mask-columns=ssn,phone,email,card_last4 \
+  --mask-columns=ssn,phone,email \
+  --skills ./skills \
   --detach \
   --json
 ```
 
-On success, parse the first NDJSON line containing `"event": "tunnel_ready"` for `mcp_url`, `vapi_url`, `inspector`, and `token_estimate`.
+Wait for the `tunnel_ready` NDJSON event and return `mcp_url`, `vapi_url`, and `inspector` (`http://127.0.0.1:4040`) to the user.
 
-On failure, parse `error_code`, `message`, and execute `fix_command` if appropriate.
+### 4. Expose a Local `stdio` MCP Server or OpenAPI Spec
+
+```bash
+npx toolhook expose --mcp "npx @org/internal-mcp" --skills ./skills --detach --json
+```
+
+### 5. Zero-SSH Agency Client Enrollment
+
+```bash
+npx toolhook up --enroll <single_use_token> --json
+```
+
+Writes `~/.toolhook/bootstrap.json` with mode `0600` and connects outbound with zero inbound firewall ports.
+
+### 6. Clean Shutdown (Suppresses False Offline Alerts)
+
+```bash
+npx toolhook pause <tunnel_id> --json
+```
+
+Sends `CLIENT_GOODBYE (0x14)` so the control plane suppresses the 60-second unplanned-disconnect alert.

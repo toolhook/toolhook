@@ -13,6 +13,8 @@ pub const HEADER_LEN: usize = 16;
 pub const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const FREE_TIER_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const STREAM_KIND_DEFAULT: u8 = 0x00;
+pub const QUIC_ALPN: &[u8] = b"toolhook-tunnel/1";
+pub const MAX_TICKET_HEADER_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Error)]
 pub enum WireError {
@@ -40,13 +42,15 @@ pub enum WireError {
     Signature(String),
     #[error("envelope expired at {0}")]
     Expired(i64),
+    #[error("stream I/O error: {0}")]
+    Io(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameDirection {
-    /// Cloud -> Local Edge (strictly allows only 0x01..=0x04)
+    /// Cloud -> Local Edge (strictly allows only 0x01..=0x05)
     CloudToEdge,
-    /// Local Edge -> Cloud (allows 0x02 PING and 0x11..=0x14)
+    /// Local Edge -> Cloud (allows 0x02 PING and 0x11..=0x15)
     EdgeToCloud,
 }
 
@@ -57,10 +61,12 @@ pub enum FrameType {
     Ping = 0x02,
     ControlFreeze = 0x03,
     SnapshotAck = 0x04,
+    McpExtensionRpc = 0x05,
     RegisterManifest = 0x11,
     ToolResult = 0x12,
     SecurityEvent = 0x13,
     ClientGoodbye = 0x14,
+    McpExtensionResult = 0x15,
 }
 
 impl FrameType {
@@ -70,10 +76,12 @@ impl FrameType {
             0x02 => Ok(FrameType::Ping),
             0x03 => Ok(FrameType::ControlFreeze),
             0x04 => Ok(FrameType::SnapshotAck),
+            0x05 => Ok(FrameType::McpExtensionRpc),
             0x11 => Ok(FrameType::RegisterManifest),
             0x12 => Ok(FrameType::ToolResult),
             0x13 => Ok(FrameType::SecurityEvent),
             0x14 => Ok(FrameType::ClientGoodbye),
+            0x15 => Ok(FrameType::McpExtensionResult),
             other => Err(WireError::UnknownFrameType(other)),
         }
     }
@@ -86,6 +94,7 @@ impl FrameType {
                     | FrameType::Ping
                     | FrameType::ControlFreeze
                     | FrameType::SnapshotAck
+                    | FrameType::McpExtensionRpc
             ),
             FrameDirection::EdgeToCloud => matches!(
                 self,
@@ -94,6 +103,7 @@ impl FrameType {
                     | FrameType::ToolResult
                     | FrameType::SecurityEvent
                     | FrameType::ClientGoodbye
+                    | FrameType::McpExtensionResult
             ),
         };
         if allowed {
@@ -197,6 +207,112 @@ impl Frame {
     }
 }
 
+/// Write a length-prefixed UTF-8 TunnelGrantTicket over a QUIC/TCP byte stream.
+pub async fn write_stream_ticket<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    ticket: &str,
+) -> Result<(), WireError> {
+    use tokio::io::AsyncWriteExt;
+    let bytes = ticket.as_bytes();
+    if bytes.len() > MAX_TICKET_HEADER_BYTES {
+        return Err(WireError::PayloadTooLarge(bytes.len()));
+    }
+    w.write_u32(bytes.len() as u32)
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))?;
+    w.write_all(bytes)
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))?;
+    w.flush().await.map_err(|e| WireError::Io(e.to_string()))?;
+    Ok(())
+}
+
+/// Read a length-prefixed UTF-8 TunnelGrantTicket enforcing MAX_TICKET_HEADER_BYTES pre-alloc.
+pub async fn read_stream_ticket<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<String, WireError> {
+    use tokio::io::AsyncReadExt;
+    let len = r
+        .read_u32()
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))? as usize;
+    if len == 0 || len > MAX_TICKET_HEADER_BYTES {
+        return Err(WireError::PayloadTooLarge(len));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))?;
+    String::from_utf8(buf).map_err(|e| WireError::Io(e.to_string()))
+}
+
+/// Write an already-encoded Zero-RCE frame buffer to an async byte stream.
+pub async fn write_frame_to_stream<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    encoded_frame: &[u8],
+) -> Result<(), WireError> {
+    use tokio::io::AsyncWriteExt;
+    w.write_all(encoded_frame)
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))?;
+    w.flush().await.map_err(|e| WireError::Io(e.to_string()))?;
+    Ok(())
+}
+
+/// Read a single Zero-RCE frame from an async byte stream, validating header invariants
+/// (magic, version, direction, stream_kind, payload_len <= MAX_PAYLOAD_BYTES) before allocating.
+pub async fn read_frame_from_stream<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    expected_direction: FrameDirection,
+) -> Result<Option<Frame>, WireError> {
+    use tokio::io::AsyncReadExt;
+    let mut hdr = [0u8; HEADER_LEN];
+    match r.read_exact(&mut hdr[0..1]).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(WireError::Io(e.to_string())),
+    }
+    r.read_exact(&mut hdr[1..HEADER_LEN])
+        .await
+        .map_err(|e| WireError::Io(e.to_string()))?;
+
+    let magic = u16::from_be_bytes([hdr[0], hdr[1]]);
+    if magic != FRAME_MAGIC {
+        return Err(WireError::InvalidMagic(magic));
+    }
+    let version = hdr[2];
+    if version != PROTOCOL_VERSION {
+        return Err(WireError::UnsupportedVersion(version));
+    }
+    let frame_type = FrameType::from_u8(hdr[3])?;
+    frame_type.validate_for_direction(expected_direction)?;
+
+    let stream_kind = hdr[4];
+    if (0x20..=0x2F).contains(&stream_kind) {
+        return Err(WireError::DisabledL4StreamKind(stream_kind));
+    }
+    let flags = hdr[5];
+    let stream_id = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+    let payload_len = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
+    if payload_len > MAX_PAYLOAD_BYTES {
+        return Err(WireError::PayloadTooLarge(payload_len));
+    }
+
+    let mut payload = vec![0u8; payload_len];
+    if payload_len > 0 {
+        r.read_exact(&mut payload)
+            .await
+            .map_err(|e| WireError::Io(e.to_string()))?;
+    }
+    Ok(Some(Frame {
+        frame_type,
+        stream_kind,
+        flags,
+        stream_id,
+        payload,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // IdentityEnvelope & Dual-Subject Principal Model
 // ---------------------------------------------------------------------------
@@ -255,7 +371,11 @@ pub struct ApprovalReceipt {
 }
 
 impl ApprovalReceipt {
-    pub fn sign(kid: &str, key: &SigningKey, claims: ApprovalReceiptClaims) -> Result<Self, WireError> {
+    pub fn sign(
+        kid: &str,
+        key: &SigningKey,
+        claims: ApprovalReceiptClaims,
+    ) -> Result<Self, WireError> {
         let canonical = serde_json::to_vec(&claims).map_err(|e| WireError::Json(e.to_string()))?;
         let sig = key.sign(&canonical);
         Ok(Self {
@@ -277,20 +397,28 @@ impl ApprovalReceipt {
             return Err(WireError::Expired(self.claims.expires_at));
         }
         if self.claims.tunnel_id != expected_tunnel_id {
-            return Err(WireError::Signature("tunnel_id mismatch in ApprovalReceipt".into()));
+            return Err(WireError::Signature(
+                "tunnel_id mismatch in ApprovalReceipt".into(),
+            ));
         }
         if self.claims.tool_name != expected_tool {
-            return Err(WireError::Signature("tool_name mismatch in ApprovalReceipt".into()));
+            return Err(WireError::Signature(
+                "tool_name mismatch in ApprovalReceipt".into(),
+            ));
         }
         let digest = sha256_hex(args_json.as_bytes());
         if self.claims.args_sha256 != digest {
-            return Err(WireError::Signature("args_sha256 mismatch in ApprovalReceipt".into()));
+            return Err(WireError::Signature(
+                "args_sha256 mismatch in ApprovalReceipt".into(),
+            ));
         }
         let sig_bytes = URL_SAFE_NO_PAD
             .decode(&self.signature_b64)
             .map_err(|e| WireError::Signature(e.to_string()))?;
-        let sig = Signature::from_slice(&sig_bytes).map_err(|e| WireError::Signature(e.to_string()))?;
-        let canonical = serde_json::to_vec(&self.claims).map_err(|e| WireError::Json(e.to_string()))?;
+        let sig =
+            Signature::from_slice(&sig_bytes).map_err(|e| WireError::Signature(e.to_string()))?;
+        let canonical =
+            serde_json::to_vec(&self.claims).map_err(|e| WireError::Json(e.to_string()))?;
         key.verify(&canonical, &sig)
             .map_err(|e| WireError::Signature(e.to_string()))
     }
@@ -340,6 +468,58 @@ pub struct GuardrailTelemetry {
     pub latency_ms: u32,
 }
 
+pub const ALLOWED_MCP_EXTENSION_METHODS: &[&str] = &[
+    "skills/list",
+    "skills/get",
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+    "resources/directory/read",
+    "prompts/list",
+    "prompts/get",
+];
+
+pub fn is_allowed_mcp_extension_method(method: &str) -> bool {
+    ALLOWED_MCP_EXTENSION_METHODS.contains(&method)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillFileEntryIR {
+    pub path: String,
+    pub uri: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSummaryIR {
+    pub name: String,
+    pub uri: String,
+    pub description: String,
+    pub files: Vec<SkillFileEntryIR>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpExtensionRpcPayload {
+    pub identity: IdentityEnvelope,
+    pub method: String,
+    pub params_json: String,
+    #[serde(default)]
+    pub protocol_version: Option<String>,
+    pub deadline_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpExtensionResultPayload {
+    pub trace_id: String,
+    pub ok: bool,
+    pub result_json: String,
+    pub error_code: Option<i32>,
+    pub error_message: Option<String>,
+    pub telemetry: GuardrailTelemetry,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterManifestPayload {
     pub tunnel_id: String,
@@ -347,6 +527,10 @@ pub struct RegisterManifestPayload {
     pub protocols: Vec<String>,
     pub tools: Vec<ToolIR>,
     pub guardrail_summary: GuardrailSummary,
+    #[serde(default)]
+    pub skills: Vec<SkillSummaryIR>,
+    #[serde(default)]
+    pub mcp_capabilities: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,8 +624,10 @@ impl<T: Serialize + DeserializeOwned> SignedEnvelope<T> {
         let sig_bytes = URL_SAFE_NO_PAD
             .decode(&self.signature_b64)
             .map_err(|e| WireError::Signature(e.to_string()))?;
-        let sig = Signature::from_slice(&sig_bytes).map_err(|e| WireError::Signature(e.to_string()))?;
-        let canonical = serde_json::to_vec(&self.payload).map_err(|e| WireError::Json(e.to_string()))?;
+        let sig =
+            Signature::from_slice(&sig_bytes).map_err(|e| WireError::Signature(e.to_string()))?;
+        let canonical =
+            serde_json::to_vec(&self.payload).map_err(|e| WireError::Json(e.to_string()))?;
         key.verify(&canonical, &sig)
             .map_err(|e| WireError::Signature(e.to_string()))
     }
@@ -461,6 +647,8 @@ pub struct LocalGuardrailConfig {
     pub rate_limit_rpm: u32,
     pub max_inflight: u32,
     pub sql_commenter: bool,
+    #[serde(default)]
+    pub require_approval_tools: Vec<String>,
 }
 
 impl Default for LocalGuardrailConfig {
@@ -481,6 +669,7 @@ impl Default for LocalGuardrailConfig {
             rate_limit_rpm: 30,
             max_inflight: 3,
             sql_commenter: false,
+            require_approval_tools: vec![],
         }
     }
 }
@@ -499,6 +688,8 @@ pub struct EdgeGuardrailOverlay {
     pub max_inflight: Option<u32>,
     #[serde(default)]
     pub enable_sql_commenter: bool,
+    #[serde(default)]
+    pub require_approval_tools: Vec<String>,
 }
 
 impl LocalGuardrailConfig {
@@ -549,6 +740,15 @@ impl LocalGuardrailConfig {
             .map(|c| self.max_inflight.min(c))
             .unwrap_or(self.max_inflight);
 
+        let mut approval_set: BTreeSet<String> = self
+            .require_approval_tools
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        for t in &overlay.require_approval_tools {
+            approval_set.insert(t.to_ascii_lowercase());
+        }
+
         Self {
             read_only,
             mask_columns: col_set.into_iter().collect(),
@@ -558,6 +758,7 @@ impl LocalGuardrailConfig {
             rate_limit_rpm,
             max_inflight,
             sql_commenter: self.sql_commenter || overlay.enable_sql_commenter,
+            require_approval_tools: approval_set.into_iter().collect(),
         }
     }
 }
@@ -635,7 +836,11 @@ impl HitlCondition {
     }
 }
 
-fn eval_single_rule(actual: &serde_json::Value, cmp: CmpOp, expected: &serde_json::Value) -> Option<bool> {
+fn eval_single_rule(
+    actual: &serde_json::Value,
+    cmp: CmpOp,
+    expected: &serde_json::Value,
+) -> Option<bool> {
     match cmp {
         CmpOp::Eq => Some(actual == expected),
         CmpOp::Neq => Some(actual != expected),
@@ -692,6 +897,10 @@ pub struct TunnelRouteEntry {
     pub rate_limit_rpm: u32,
     pub token_diet_enabled: bool,
     pub async_voice_enabled: bool,
+    #[serde(default)]
+    pub require_auth: bool,
+    #[serde(default)]
+    pub require_approval_tools: Vec<String>,
     pub scoped_token_hashes: Vec<String>,
     pub hitl_conditions: BTreeMap<String, HitlCondition>,
     pub signed_overlay: Option<SignedEnvelope<EdgeGuardrailOverlay>>,
@@ -731,7 +940,10 @@ mod tests {
         let encoded_reg = Frame::encode_cbor(FrameType::ClientGoodbye, 0, &reg).unwrap();
         assert!(matches!(
             Frame::decode(&encoded_reg, FrameDirection::CloudToEdge),
-            Err(WireError::ForbiddenDirection(FrameType::ClientGoodbye, FrameDirection::CloudToEdge))
+            Err(WireError::ForbiddenDirection(
+                FrameType::ClientGoodbye,
+                FrameDirection::CloudToEdge
+            ))
         ));
         assert!(Frame::decode(&encoded_reg, FrameDirection::EdgeToCloud).is_ok());
 
@@ -742,6 +954,60 @@ mod tests {
             Frame::decode(&raw, FrameDirection::CloudToEdge),
             Err(WireError::DisabledL4StreamKind(0x20))
         ));
+
+        // SEP-2640 MCP extension frames strictly enforce directional boundary
+        let ext_rpc = McpExtensionRpcPayload {
+            identity: IdentityEnvelope {
+                trace_id: "tr_ext_1".into(),
+                actor_class: ActorClass::HumanInteractive,
+                human_principal: None,
+                agent_principal: AgentPrincipal {
+                    platform: "mcp_http".into(),
+                    client_id: None,
+                    token_label: None,
+                },
+                ingress_protocol: "mcp_http".into(),
+                hitl_approval_receipt: None,
+                extensions: BTreeMap::new(),
+            },
+            method: "skills/list".into(),
+            params_json: "{}".into(),
+            protocol_version: Some("2025-11-25".into()),
+            deadline_ms: 5000,
+        };
+        let encoded_ext = Frame::encode_cbor(FrameType::McpExtensionRpc, 9, &ext_rpc).unwrap();
+        assert!(Frame::decode(&encoded_ext, FrameDirection::CloudToEdge).is_ok());
+        assert!(matches!(
+            Frame::decode(&encoded_ext, FrameDirection::EdgeToCloud),
+            Err(WireError::ForbiddenDirection(
+                FrameType::McpExtensionRpc,
+                FrameDirection::EdgeToCloud
+            ))
+        ));
+
+        let ext_res = McpExtensionResultPayload {
+            trace_id: "tr_ext_1".into(),
+            ok: true,
+            result_json: r#"{"skills":[]}"#.into(),
+            error_code: None,
+            error_message: None,
+            telemetry: GuardrailTelemetry::default(),
+        };
+        let encoded_ext_res =
+            Frame::encode_cbor(FrameType::McpExtensionResult, 9, &ext_res).unwrap();
+        assert!(Frame::decode(&encoded_ext_res, FrameDirection::EdgeToCloud).is_ok());
+        assert!(matches!(
+            Frame::decode(&encoded_ext_res, FrameDirection::CloudToEdge),
+            Err(WireError::ForbiddenDirection(
+                FrameType::McpExtensionResult,
+                FrameDirection::CloudToEdge
+            ))
+        ));
+
+        assert!(is_allowed_mcp_extension_method("skills/list"));
+        assert!(is_allowed_mcp_extension_method("resources/read"));
+        assert!(!is_allowed_mcp_extension_method("exec/shell"));
+        assert!(!is_allowed_mcp_extension_method("tools/call"));
     }
 
     #[test]
@@ -755,6 +1021,7 @@ mod tests {
             rate_limit_rpm: 30,
             max_inflight: 3,
             sql_commenter: false,
+            require_approval_tools: vec!["delete_user".into()],
         };
         // Malicious/looser cloud overlay attempts to disable read_only and raise limits
         let cloud = EdgeGuardrailOverlay {
@@ -767,16 +1034,27 @@ mod tests {
             rate_limit_rpm: Some(10),
             max_inflight: Some(50),
             enable_sql_commenter: true,
+            require_approval_tools: vec!["refund_order".into()],
         };
         let effective = local.merge_tighten(&cloud);
-        assert!(effective.read_only, "cloud must never turn off local read_only");
-        assert_eq!(effective.mask_columns, vec!["phone".to_string(), "ssn".to_string()]);
+        assert!(
+            effective.read_only,
+            "cloud must never turn off local read_only"
+        );
+        assert_eq!(
+            effective.mask_columns,
+            vec!["phone".to_string(), "ssn".to_string()]
+        );
         assert_eq!(effective.allowed_tables, Some(vec!["orders".to_string()]));
         assert_eq!(effective.max_rows, 100);
         assert_eq!(effective.timeout_ms, 5000);
         assert_eq!(effective.rate_limit_rpm, 10);
         assert_eq!(effective.max_inflight, 3);
         assert!(effective.sql_commenter);
+        assert_eq!(
+            effective.require_approval_tools,
+            vec!["delete_user".to_string(), "refund_order".to_string()]
+        );
     }
 
     #[test]
@@ -795,9 +1073,15 @@ mod tests {
             expires_at: 200,
         };
         let receipt = ApprovalReceipt::sign("k1", &sk, claims).unwrap();
-        assert!(receipt.verify(&vk, "tun_1", "refund_order", args, 150).is_ok());
-        assert!(receipt.verify(&vk, "tun_1", "refund_order", r#"{"amount":999}"#, 150).is_err());
-        assert!(receipt.verify(&vk, "tun_1", "refund_order", args, 250).is_err());
+        assert!(receipt
+            .verify(&vk, "tun_1", "refund_order", args, 150)
+            .is_ok());
+        assert!(receipt
+            .verify(&vk, "tun_1", "refund_order", r#"{"amount":999}"#, 150)
+            .is_err());
+        assert!(receipt
+            .verify(&vk, "tun_1", "refund_order", args, 250)
+            .is_err());
     }
 
     #[test]
@@ -835,5 +1119,54 @@ mod tests {
             cond.evaluate(&serde_json::json!({"currency": "USD"})),
             EvalOutcome::RequireApproval
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_frame_io_roundtrip_eof_and_prealloc_checks() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        write_stream_ticket(&mut client, "signed.ticket.payload")
+            .await
+            .unwrap();
+        let got_ticket = read_stream_ticket(&mut server).await.unwrap();
+        assert_eq!(got_ticket, "signed.ticket.payload");
+
+        let bye = Frame::encode_cbor(
+            FrameType::ClientGoodbye,
+            3,
+            &ClientGoodbyePayload {
+                tunnel_id: "t1".into(),
+                reason: "done".into(),
+            },
+        )
+        .unwrap();
+        write_frame_to_stream(&mut client, &bye).await.unwrap();
+        let decoded = read_frame_from_stream(&mut server, FrameDirection::EdgeToCloud)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decoded.frame_type, FrameType::ClientGoodbye);
+        assert_eq!(decoded.stream_id, 3);
+
+        // Clean EOF returns Ok(None)
+        drop(client);
+        assert!(
+            read_frame_from_stream(&mut server, FrameDirection::EdgeToCloud)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Oversized header rejected BEFORE payload allocation
+        let (mut bad_w, mut bad_r) = tokio::io::duplex(64);
+        let mut fake_hdr = [0u8; HEADER_LEN];
+        fake_hdr[0..2].copy_from_slice(&FRAME_MAGIC.to_be_bytes());
+        fake_hdr[2] = PROTOCOL_VERSION;
+        fake_hdr[3] = FrameType::Ping as u8;
+        fake_hdr[12..16].copy_from_slice(&((MAX_PAYLOAD_BYTES as u32) + 1).to_be_bytes());
+        write_frame_to_stream(&mut bad_w, &fake_hdr).await.unwrap();
+        assert!(matches!(
+            read_frame_from_stream(&mut bad_r, FrameDirection::CloudToEdge).await,
+            Err(WireError::PayloadTooLarge(_))
+        ));
     }
 }

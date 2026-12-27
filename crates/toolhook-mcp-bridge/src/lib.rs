@@ -3,18 +3,25 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod postgres;
+pub mod skills;
+pub mod sqlite;
+
+pub use postgres::PostgresReadOnlyAdapter;
+pub use skills::{LocalSkillsVault, WithSkillsAdapter};
+pub use sqlite::SqliteReadOnlyAdapter;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use toolhook_guardrails::{
-    validate_and_rewrite_sql, MaskMode, PiiScrubber, SqlDialectKind,
-};
+use toolhook_guardrails::{validate_and_rewrite_sql, MaskMode, PiiScrubber, SqlDialectKind};
 use toolhook_i18n::Locale;
 use toolhook_wire::{
-    GuardrailTelemetry, LocalGuardrailConfig, ToolIR, ToolInvokePayload,
+    GuardrailTelemetry, LocalGuardrailConfig, McpExtensionRpcPayload, SkillSummaryIR, ToolIR,
+    ToolInvokePayload,
 };
 use url::Url;
 
@@ -38,12 +45,29 @@ impl BridgeError {
 #[async_trait]
 pub trait UpstreamAdapter: Send + Sync {
     fn manifest(&self) -> Vec<ToolIR>;
+    fn skills(&self) -> Vec<SkillSummaryIR> {
+        Vec::new()
+    }
+    fn mcp_capabilities(&self) -> Value {
+        json!({})
+    }
     async fn call_tool(
         &self,
         invoke: &ToolInvokePayload,
         effective_guardrails: &LocalGuardrailConfig,
         locale: Locale,
     ) -> Result<(Value, Value, GuardrailTelemetry), BridgeError>;
+    async fn call_mcp_extension(
+        &self,
+        rpc: &McpExtensionRpcPayload,
+        _effective_guardrails: &LocalGuardrailConfig,
+        _locale: Locale,
+    ) -> Result<(Value, GuardrailTelemetry), BridgeError> {
+        Err(BridgeError::Rejected {
+            code: "METHOD_NOT_FOUND".into(),
+            message: format!("Extension method not supported by adapter: {}", rpc.method),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -197,10 +221,15 @@ impl OpenApiOriginGuard {
         resolved_path: &str,
     ) -> Result<Url, BridgeError> {
         let upper = method.to_ascii_uppercase();
-        if !self.declared_routes.contains(&(upper, path_template.to_owned())) {
+        if !self
+            .declared_routes
+            .contains(&(upper, path_template.to_owned()))
+        {
             return Err(BridgeError::Rejected {
                 code: "OPENAPI_ROUTE_NOT_DECLARED".into(),
-                message: format!("Route {method} {path_template} is not declared in OpenAPI allowlist."),
+                message: format!(
+                    "Route {method} {path_template} is not declared in OpenAPI allowlist."
+                ),
             });
         }
 
@@ -296,7 +325,9 @@ impl UpstreamAdapter for ReadOnlySqlPreviewAdapter {
             },
             ToolIR {
                 name: "query_readonly".into(),
-                description: "Execute a transaction-locked READ ONLY SQL query with local PII masking.".into(),
+                description:
+                    "Execute a transaction-locked READ ONLY SQL query with local PII masking."
+                        .into(),
                 estimated_tokens: ToolIR::estimate_tokens(
                     "query_readonly",
                     "Execute a transaction-locked READ ONLY SQL query with local PII masking.",
@@ -326,10 +357,11 @@ impl UpstreamAdapter for ReadOnlySqlPreviewAdapter {
         locale: Locale,
     ) -> Result<(Value, Value, GuardrailTelemetry), BridgeError> {
         let started = Instant::now();
-        let args: Value = serde_json::from_str(&invoke.args_json).map_err(|e| BridgeError::Rejected {
-            code: "INVALID_ARGS_JSON".into(),
-            message: e.to_string(),
-        })?;
+        let args: Value =
+            serde_json::from_str(&invoke.args_json).map_err(|e| BridgeError::Rejected {
+                code: "INVALID_ARGS_JSON".into(),
+                message: e.to_string(),
+            })?;
         let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
 
         match invoke.tool_name.as_str() {
@@ -337,7 +369,9 @@ impl UpstreamAdapter for ReadOnlySqlPreviewAdapter {
                 let tables = effective_guardrails
                     .allowed_tables
                     .clone()
-                    .unwrap_or_else(|| vec!["appointments".into(), "orders".into(), "patients".into()]);
+                    .unwrap_or_else(|| {
+                        vec!["appointments".into(), "orders".into(), "patients".into()]
+                    });
                 let raw = json!({ "tables": tables });
                 let (scrubbed, masked) = scrubber.scrub_json(&raw);
                 Ok((
@@ -352,13 +386,12 @@ impl UpstreamAdapter for ReadOnlySqlPreviewAdapter {
                 ))
             }
             "query_readonly" => {
-                let sql = args
-                    .get("sql")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| BridgeError::Rejected {
+                let sql = args.get("sql").and_then(Value::as_str).ok_or_else(|| {
+                    BridgeError::Rejected {
                         code: "MISSING_SQL".into(),
                         message: "Missing required 'sql' string parameter.".into(),
-                    })?;
+                    }
+                })?;
 
                 let sanitized = validate_and_rewrite_sql(
                     sql,
@@ -450,11 +483,26 @@ mod tests {
     fn stdio_crash_backoff_escalates_and_trips_breaker() {
         let now = Instant::now();
         let mut crashes = VecDeque::new();
-        assert_eq!(next_restart_backoff(&mut crashes, now), Some(Duration::from_secs(1)));
-        assert_eq!(next_restart_backoff(&mut crashes, now), Some(Duration::from_secs(2)));
-        assert_eq!(next_restart_backoff(&mut crashes, now), Some(Duration::from_secs(4)));
-        assert_eq!(next_restart_backoff(&mut crashes, now), Some(Duration::from_secs(8)));
-        assert_eq!(next_restart_backoff(&mut crashes, now), Some(Duration::from_secs(16)));
+        assert_eq!(
+            next_restart_backoff(&mut crashes, now),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            next_restart_backoff(&mut crashes, now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            next_restart_backoff(&mut crashes, now),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            next_restart_backoff(&mut crashes, now),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(
+            next_restart_backoff(&mut crashes, now),
+            Some(Duration::from_secs(16))
+        );
         assert_eq!(next_restart_backoff(&mut crashes, now), None);
     }
 
@@ -469,11 +517,21 @@ mod tests {
         )
         .unwrap();
 
-        assert!(guard.validate_request("GET", "/orders/{id}", "/orders/42").is_ok());
-        assert!(guard.validate_request("DELETE", "/orders/{id}", "/orders/42").is_err());
-        assert!(guard.validate_request("GET", "/orders/{id}", "/orders/../admin").is_err());
-        assert!(guard.validate_request("GET", "/orders/{id}", "/orders/%2e%2e/env").is_err());
-        assert!(guard.validate_request("GET", "/orders/{id}", "//169.254.169.254/latest").is_err());
+        assert!(guard
+            .validate_request("GET", "/orders/{id}", "/orders/42")
+            .is_ok());
+        assert!(guard
+            .validate_request("DELETE", "/orders/{id}", "/orders/42")
+            .is_err());
+        assert!(guard
+            .validate_request("GET", "/orders/{id}", "/orders/../admin")
+            .is_err());
+        assert!(guard
+            .validate_request("GET", "/orders/{id}", "/orders/%2e%2e/env")
+            .is_err());
+        assert!(guard
+            .validate_request("GET", "/orders/{id}", "//169.254.169.254/latest")
+            .is_err());
     }
 
     #[test]
