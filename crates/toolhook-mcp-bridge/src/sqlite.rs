@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use serde_json::{json, Map, Value};
 use toolhook_guardrails::{
-    validate_and_rewrite_sql, CircuitBreaker, GuardrailError, MaskMode, PiiScrubber, SqlDialectKind,
+    validate_and_rewrite_sql, CircuitBreaker, GuardrailError, PiiScrubber, SqlDialectKind,
 };
 use toolhook_i18n::{tr, Locale, MsgKey};
 use toolhook_wire::{GuardrailTelemetry, LocalGuardrailConfig, ToolIR, ToolInvokePayload};
@@ -130,7 +130,10 @@ impl UpstreamAdapter for SqliteReadOnlyAdapter {
                 code: "INVALID_ARGS_JSON".into(),
                 message: e.to_string(),
             })?;
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
 
         match invoke.tool_name.as_str() {
             "list_tables" => {

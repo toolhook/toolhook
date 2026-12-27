@@ -5,9 +5,7 @@ use async_trait::async_trait;
 use mysql_async::{prelude::*, Opts, Pool, Row, Value as MyValue};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
-use toolhook_guardrails::{
-    validate_and_rewrite_sql, CircuitBreaker, MaskMode, PiiScrubber, SqlDialectKind,
-};
+use toolhook_guardrails::{validate_and_rewrite_sql, CircuitBreaker, PiiScrubber, SqlDialectKind};
 use toolhook_i18n::Locale;
 use toolhook_wire::{GuardrailTelemetry, LocalGuardrailConfig, ToolIR, ToolInvokePayload};
 
@@ -299,7 +297,10 @@ impl UpstreamAdapter for MySqlReadOnlyAdapter {
             }
         };
 
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
         let (scrubbed, pii_masked_count) = scrubber.scrub_json(&raw_val);
         let rows_returned = raw_val
             .get("rows")

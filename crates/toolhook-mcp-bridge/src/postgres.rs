@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex, Semaphore};
 use tokio_postgres::{types::Type, Client, NoTls, Row};
 use toolhook_guardrails::{
-    validate_and_rewrite_sql, CircuitBreaker, GuardrailError, MaskMode, PiiScrubber, SqlDialectKind,
+    validate_and_rewrite_sql, CircuitBreaker, GuardrailError, PiiScrubber, SqlDialectKind,
 };
 use toolhook_i18n::{tr, Locale, MsgKey};
 use toolhook_wire::{GuardrailTelemetry, LocalGuardrailConfig, ToolIR, ToolInvokePayload};
@@ -69,7 +69,20 @@ pub(crate) fn build_sql_commenter(invoke: &ToolInvokePayload) -> String {
     let trace = sanitize_comment_token(&invoke.identity.trace_id);
     let actor = format!("{:?}", invoke.identity.actor_class);
     let platform = sanitize_comment_token(&invoke.identity.agent_principal.platform);
-    format!("/*trace_id='{trace}',actor_class='{actor}',platform='{platform}'*/ ")
+    let mut parts = vec![
+        format!("trace_id='{trace}'"),
+        format!("actor_class='{actor}'"),
+        format!("platform='{platform}'"),
+    ];
+    if let Some(depth) = invoke.identity.extensions.get("delegation_depth") {
+        let d = sanitize_comment_token(depth);
+        parts.push(format!("delegation_depth='{d}'"));
+    }
+    if let Some(chain) = invoke.identity.extensions.get("delegation_chain") {
+        let c = sanitize_comment_token(chain);
+        parts.push(format!("delegation_chain='{c}'"));
+    }
+    format!("/*{}*/ ", parts.join(","))
 }
 
 fn row_to_json(row: &Row) -> Value {
@@ -264,7 +277,10 @@ impl UpstreamAdapter for PostgresReadOnlyAdapter {
                 code: "INVALID_ARGS_JSON".into(),
                 message: e.to_string(),
             })?;
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
 
         match invoke.tool_name.as_str() {
             "list_tables" => {

@@ -4,29 +4,41 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 const EN_CATALOG_JSON: &str = include_str!("../locales/en.json");
+const DE_CATALOG_JSON: &str = include_str!("../locales/de.json");
+const ES_CATALOG_JSON: &str = include_str!("../locales/es.json");
+const FR_CATALOG_JSON: &str = include_str!("../locales/fr.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Locale {
     #[default]
     En,
+    De,
+    Es,
+    Fr,
 }
 
 impl Locale {
-    pub const ALL: &'static [Locale] = &[Locale::En];
+    pub const ALL: &'static [Locale] = &[Locale::En, Locale::De, Locale::Es, Locale::Fr];
 
     pub fn code(self) -> &'static str {
         match self {
             Locale::En => "en",
+            Locale::De => "de",
+            Locale::Es => "es",
+            Locale::Fr => "fr",
         }
     }
 
-    /// Parse a BCP-47 language tag (e.g., "en", "en-US", "en_GB") into a supported locale.
+    /// Parse a BCP-47 language tag (e.g., "en", "de-DE", "es-MX", "fr-CA") into a supported locale.
     pub fn from_bcp47(tag: &str) -> Option<Self> {
         let normalized = tag.trim().to_ascii_lowercase().replace('_', "-");
         let primary = normalized.split('-').next()?;
         match primary {
             "en" => Some(Locale::En),
+            "de" => Some(Locale::De),
+            "es" => Some(Locale::Es),
+            "fr" => Some(Locale::Fr),
             _ => None,
         }
     }
@@ -276,9 +288,33 @@ fn en_catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
+fn de_catalog() -> &'static BTreeMap<String, String> {
+    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        serde_json::from_str(DE_CATALOG_JSON).expect("embedded de.json catalog must be valid JSON")
+    })
+}
+
+fn es_catalog() -> &'static BTreeMap<String, String> {
+    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        serde_json::from_str(ES_CATALOG_JSON).expect("embedded es.json catalog must be valid JSON")
+    })
+}
+
+fn fr_catalog() -> &'static BTreeMap<String, String> {
+    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        serde_json::from_str(FR_CATALOG_JSON).expect("embedded fr.json catalog must be valid JSON")
+    })
+}
+
 pub fn catalog_for(locale: Locale) -> &'static BTreeMap<String, String> {
     match locale {
         Locale::En => en_catalog(),
+        Locale::De => de_catalog(),
+        Locale::Es => es_catalog(),
+        Locale::Fr => fr_catalog(),
     }
 }
 
@@ -302,20 +338,46 @@ pub fn tr(locale: Locale, key: MsgKey, vars: &[(&str, &str)]) -> String {
 mod tests {
     use super::*;
 
+    fn extract_placeholders(s: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut rest = s;
+        while let Some(start) = rest.find('{') {
+            if let Some(end) = rest[start + 1..].find('}') {
+                out.insert(rest[start + 1..start + 1 + end].to_owned());
+                rest = &rest[start + 1 + end + 1..];
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
     #[test]
-    fn every_msg_key_exists_in_en_catalog() {
-        let map = en_catalog();
-        for key in MsgKey::ALL {
-            assert!(
-                map.contains_key(key.as_str()),
-                "missing translation key in en.json: {}",
-                key.as_str()
-            );
-            assert!(
-                !map[key.as_str()].trim().is_empty(),
-                "empty translation value for key: {}",
-                key.as_str()
-            );
+    fn every_msg_key_exists_in_all_locale_catalogs_with_matching_placeholders() {
+        let en = en_catalog();
+        for &locale in Locale::ALL {
+            let map = catalog_for(locale);
+            for key in MsgKey::ALL {
+                assert!(
+                    map.contains_key(key.as_str()),
+                    "missing translation key in {}.json: {}",
+                    locale.code(),
+                    key.as_str()
+                );
+                assert!(
+                    !map[key.as_str()].trim().is_empty(),
+                    "empty translation value in {}.json for key: {}",
+                    locale.code(),
+                    key.as_str()
+                );
+                assert_eq!(
+                    extract_placeholders(&map[key.as_str()]),
+                    extract_placeholders(&en[key.as_str()]),
+                    "placeholder mismatch in {}.json for key: {}",
+                    locale.code(),
+                    key.as_str()
+                );
+            }
         }
     }
 
@@ -324,13 +386,18 @@ mod tests {
         assert_eq!(Locale::negotiate_accept_language(None), Locale::En);
         assert_eq!(
             Locale::negotiate_accept_language(Some("fr-CH, en-US;q=0.8, de;q=0.5")),
-            Locale::En
+            Locale::Fr
+        );
+        assert_eq!(
+            Locale::negotiate_accept_language(Some("es-MX;q=0.9, en;q=0.5")),
+            Locale::Es
         );
         assert_eq!(Locale::from_bcp47("en-GB"), Some(Locale::En));
+        assert_eq!(Locale::from_bcp47("de-AT"), Some(Locale::De));
         assert_eq!(Locale::from_bcp47("ja-JP"), None);
         assert_eq!(
             Locale::negotiate_accept_language(Some("ja-JP, de;q=0.9")),
-            Locale::En
+            Locale::De
         );
     }
 

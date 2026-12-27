@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use toolhook_guardrails::{MaskMode, PiiScrubber};
+use toolhook_guardrails::PiiScrubber;
 use toolhook_i18n::Locale;
 use toolhook_wire::{GuardrailTelemetry, LocalGuardrailConfig, ToolIR, ToolInvokePayload};
 
@@ -229,7 +229,10 @@ impl UpstreamAdapter for OpenApiAdapter {
         let raw: Value = serde_json::from_str(&text)
             .unwrap_or_else(|_| json!({ "status": status, "body": text }));
 
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
         let (scrubbed, pii_masked_count) = scrubber.scrub_json(&raw);
 
         Ok((

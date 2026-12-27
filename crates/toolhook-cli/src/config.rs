@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use toolhook_wire::LocalGuardrailConfig;
+use toolhook_mcp_bridge::NamedSqlQuerySpec;
+use toolhook_wire::{LocalGuardrailConfig, WireMaskMode};
 
 fn default_version() -> u32 {
     1
@@ -42,6 +44,12 @@ pub struct ToolhookYamlConfig {
     pub skills_dir: Option<PathBuf>,
     pub upstream: UpstreamYamlConfig,
     #[serde(default)]
+    pub private_services: BTreeMap<String, String>,
+    #[serde(default)]
+    pub named_queries: Vec<NamedSqlQuerySpec>,
+    #[serde(default)]
+    pub disable_adhoc_query: bool,
+    #[serde(default)]
     pub guardrails: GuardrailsYamlConfig,
 }
 
@@ -78,6 +86,10 @@ pub struct GuardrailsYamlConfig {
     pub require_approval_tools: Vec<String>,
     #[serde(default)]
     pub auto_freeze_on_anomaly: bool,
+    #[serde(default)]
+    pub max_delegation_depth: Option<u8>,
+    #[serde(default)]
+    pub mask_mode: WireMaskMode,
 }
 
 impl Default for GuardrailsYamlConfig {
@@ -93,6 +105,8 @@ impl Default for GuardrailsYamlConfig {
             sql_commenter: false,
             require_approval_tools: Vec::new(),
             auto_freeze_on_anomaly: false,
+            max_delegation_depth: None,
+            mask_mode: WireMaskMode::Full,
         }
     }
 }
@@ -114,6 +128,8 @@ impl GuardrailsYamlConfig {
             max_inflight: self.max_inflight,
             sql_commenter: self.sql_commenter,
             require_approval_tools: self.require_approval_tools.clone(),
+            max_delegation_depth: self.max_delegation_depth,
+            mask_mode: self.mask_mode,
         }
     }
 }

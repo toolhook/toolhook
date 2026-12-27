@@ -13,6 +13,9 @@ pub const HEADER_LEN: usize = 16;
 pub const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const FREE_TIER_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const STREAM_KIND_DEFAULT: u8 = 0x00;
+/// Controlled authenticated private service RPC stream (`ADR-03`, `Scale` plan only).
+/// `0x21..=0x2F` remain permanently disabled to prevent arbitrary raw L4 TCP forwarding.
+pub const STREAM_KIND_AUTH_PRIVATE_RPC: u8 = 0x20;
 pub const QUIC_ALPN: &[u8] = b"toolhook-tunnel/1";
 pub const MAX_TICKET_HEADER_BYTES: usize = 16 * 1024;
 
@@ -62,11 +65,13 @@ pub enum FrameType {
     ControlFreeze = 0x03,
     SnapshotAck = 0x04,
     McpExtensionRpc = 0x05,
+    PrivateRpcInvoke = 0x06,
     RegisterManifest = 0x11,
     ToolResult = 0x12,
     SecurityEvent = 0x13,
     ClientGoodbye = 0x14,
     McpExtensionResult = 0x15,
+    PrivateRpcResult = 0x16,
 }
 
 impl FrameType {
@@ -77,11 +82,13 @@ impl FrameType {
             0x03 => Ok(FrameType::ControlFreeze),
             0x04 => Ok(FrameType::SnapshotAck),
             0x05 => Ok(FrameType::McpExtensionRpc),
+            0x06 => Ok(FrameType::PrivateRpcInvoke),
             0x11 => Ok(FrameType::RegisterManifest),
             0x12 => Ok(FrameType::ToolResult),
             0x13 => Ok(FrameType::SecurityEvent),
             0x14 => Ok(FrameType::ClientGoodbye),
             0x15 => Ok(FrameType::McpExtensionResult),
+            0x16 => Ok(FrameType::PrivateRpcResult),
             other => Err(WireError::UnknownFrameType(other)),
         }
     }
@@ -95,6 +102,7 @@ impl FrameType {
                     | FrameType::ControlFreeze
                     | FrameType::SnapshotAck
                     | FrameType::McpExtensionRpc
+                    | FrameType::PrivateRpcInvoke
             ),
             FrameDirection::EdgeToCloud => matches!(
                 self,
@@ -104,6 +112,7 @@ impl FrameType {
                     | FrameType::SecurityEvent
                     | FrameType::ClientGoodbye
                     | FrameType::McpExtensionResult
+                    | FrameType::PrivateRpcResult
             ),
         };
         if allowed {
@@ -121,6 +130,26 @@ pub struct Frame {
     pub flags: u8,
     pub stream_id: u32,
     pub payload: Vec<u8>,
+}
+
+fn validate_stream_kind(
+    stream_kind: u8,
+    frame_type: FrameType,
+    allow_private_rpc_0x20: bool,
+) -> Result<(), WireError> {
+    if (0x20..=0x2F).contains(&stream_kind) {
+        if allow_private_rpc_0x20
+            && stream_kind == STREAM_KIND_AUTH_PRIVATE_RPC
+            && matches!(
+                frame_type,
+                FrameType::PrivateRpcInvoke | FrameType::PrivateRpcResult
+            )
+        {
+            return Ok(());
+        }
+        return Err(WireError::DisabledL4StreamKind(stream_kind));
+    }
+    Ok(())
 }
 
 impl Frame {
@@ -141,10 +170,30 @@ impl Frame {
         frame.encode()
     }
 
+    /// Encode a controlled `0x20` authenticated private service RPC frame (`Scale` plan).
+    pub fn encode_private_rpc<T: Serialize>(
+        frame_type: FrameType,
+        stream_id: u32,
+        value: &T,
+    ) -> Result<Vec<u8>, WireError> {
+        let mut payload = Vec::new();
+        ciborium::into_writer(value, &mut payload).map_err(|e| WireError::Cbor(e.to_string()))?;
+        let frame = Frame {
+            frame_type,
+            stream_kind: STREAM_KIND_AUTH_PRIVATE_RPC,
+            flags: 0,
+            stream_id,
+            payload,
+        };
+        frame.encode_with_policy(true)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
-        if (0x20..=0x2F).contains(&self.stream_kind) {
-            return Err(WireError::DisabledL4StreamKind(self.stream_kind));
-        }
+        self.encode_with_policy(false)
+    }
+
+    pub fn encode_with_policy(&self, allow_private_rpc_0x20: bool) -> Result<Vec<u8>, WireError> {
+        validate_stream_kind(self.stream_kind, self.frame_type, allow_private_rpc_0x20)?;
         if self.payload.len() > MAX_PAYLOAD_BYTES {
             return Err(WireError::PayloadTooLarge(self.payload.len()));
         }
@@ -162,6 +211,14 @@ impl Frame {
     }
 
     pub fn decode(bytes: &[u8], expected_direction: FrameDirection) -> Result<Self, WireError> {
+        Self::decode_with_policy(bytes, expected_direction, false)
+    }
+
+    pub fn decode_with_policy(
+        bytes: &[u8],
+        expected_direction: FrameDirection,
+        allow_private_rpc_0x20: bool,
+    ) -> Result<Self, WireError> {
         if bytes.len() < HEADER_LEN {
             return Err(WireError::FrameTooShort(bytes.len()));
         }
@@ -177,9 +234,7 @@ impl Frame {
         frame_type.validate_for_direction(expected_direction)?;
 
         let stream_kind = bytes[4];
-        if (0x20..=0x2F).contains(&stream_kind) {
-            return Err(WireError::DisabledL4StreamKind(stream_kind));
-        }
+        validate_stream_kind(stream_kind, frame_type, allow_private_rpc_0x20)?;
         let flags = bytes[5];
         let stream_id = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
         let payload_len = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -265,6 +320,14 @@ pub async fn read_frame_from_stream<R: tokio::io::AsyncRead + Unpin>(
     r: &mut R,
     expected_direction: FrameDirection,
 ) -> Result<Option<Frame>, WireError> {
+    read_frame_from_stream_with_policy(r, expected_direction, false).await
+}
+
+pub async fn read_frame_from_stream_with_policy<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    expected_direction: FrameDirection,
+    allow_private_rpc_0x20: bool,
+) -> Result<Option<Frame>, WireError> {
     use tokio::io::AsyncReadExt;
     let mut hdr = [0u8; HEADER_LEN];
     match r.read_exact(&mut hdr[0..1]).await {
@@ -288,9 +351,7 @@ pub async fn read_frame_from_stream<R: tokio::io::AsyncRead + Unpin>(
     frame_type.validate_for_direction(expected_direction)?;
 
     let stream_kind = hdr[4];
-    if (0x20..=0x2F).contains(&stream_kind) {
-        return Err(WireError::DisabledL4StreamKind(stream_kind));
-    }
+    validate_stream_kind(stream_kind, frame_type, allow_private_rpc_0x20)?;
     let flags = hdr[5];
     let stream_id = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
     let payload_len = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
@@ -349,6 +410,158 @@ pub struct IdentityEnvelope {
     pub hitl_approval_receipt: Option<ApprovalReceipt>,
     #[serde(default)]
     pub extensions: BTreeMap<String, String>,
+}
+
+impl IdentityEnvelope {
+    /// Parse a sub-agent delegation chain header (e.g. `orchestrator -> researcher -> sql_worker`),
+    /// sanitize ASCII tokens, cap at 16 hops, and store `delegation_chain` & `delegation_depth`.
+    pub fn parse_and_attach_delegation_chain(&mut self, raw_header: Option<&str>) {
+        let Some(raw) = raw_header else {
+            self.extensions
+                .entry("delegation_depth".into())
+                .or_insert_with(|| "0".into());
+            return;
+        };
+        let hops: Vec<String> = raw
+            .split(['>', ','])
+            .map(|seg| seg.trim().trim_end_matches('-').trim())
+            .filter(|seg| !seg.is_empty())
+            .map(|seg| {
+                seg.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    .take(48)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .take(16)
+            .collect();
+        if hops.is_empty() {
+            self.extensions
+                .entry("delegation_depth".into())
+                .or_insert_with(|| "0".into());
+            return;
+        }
+        let depth = hops.len().saturating_sub(1) as u8;
+        self.extensions
+            .insert("delegation_chain".into(), hops.join(">"));
+        self.extensions
+            .insert("delegation_depth".into(), depth.to_string());
+    }
+
+    pub fn delegation_depth(&self) -> u8 {
+        self.extensions
+            .get("delegation_depth")
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn set_verified_oidc_groups(&mut self, groups: &[String]) {
+        if groups.is_empty() {
+            self.extensions.remove("oidc_groups");
+            return;
+        }
+        let clean: Vec<String> = groups
+            .iter()
+            .map(|g| g.trim().to_owned())
+            .filter(|g| !g.is_empty())
+            .collect();
+        if !clean.is_empty() {
+            self.extensions
+                .insert("oidc_groups".into(), clean.join(","));
+        }
+    }
+
+    pub fn oidc_groups(&self) -> Vec<&str> {
+        self.extensions
+            .get("oidc_groups")
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Deterministic Attribute-Based Access Control (ABAC) effect combined via Most-Restrictive-Wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbacEffect {
+    Allow,
+    RequireHitl,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbacPolicyRule {
+    pub tool_glob: String,
+    #[serde(default)]
+    pub actor_classes: Vec<ActorClass>,
+    #[serde(default)]
+    pub agent_platforms: Vec<String>,
+    #[serde(default)]
+    pub required_oidc_groups: Vec<String>,
+    #[serde(default)]
+    pub max_delegation_depth: Option<u8>,
+    pub effect: AbacEffect,
+}
+
+/// Evaluate enterprise ABAC rules & sub-agent delegation depth deterministically.
+/// Always combines matching outcomes using Most-Restrictive-Wins (`Deny > RequireHitl > Allow`).
+pub fn evaluate_abac_policies(
+    rules: &[AbacPolicyRule],
+    global_max_depth: Option<u8>,
+    identity: &IdentityEnvelope,
+    tool_name: &str,
+) -> AbacEffect {
+    let depth = identity.delegation_depth();
+    if let Some(max_d) = global_max_depth {
+        if depth > max_d {
+            return AbacEffect::Deny;
+        }
+    }
+
+    let groups = identity.oidc_groups();
+    let mut final_effect = AbacEffect::Allow;
+
+    for rule in rules {
+        let Ok(pat) = Pattern::new(&rule.tool_glob) else {
+            return AbacEffect::Deny;
+        };
+        if !pat.matches(tool_name) {
+            continue;
+        }
+        if !rule.actor_classes.is_empty() && !rule.actor_classes.contains(&identity.actor_class) {
+            continue;
+        }
+        if !rule.agent_platforms.is_empty()
+            && !rule
+                .agent_platforms
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&identity.agent_principal.platform))
+        {
+            continue;
+        }
+        if !rule.required_oidc_groups.is_empty()
+            && !rule
+                .required_oidc_groups
+                .iter()
+                .any(|req| groups.iter().any(|g| g.eq_ignore_ascii_case(req)))
+        {
+            return AbacEffect::Deny;
+        }
+        if let Some(max_d) = rule.max_delegation_depth {
+            if depth > max_d {
+                return AbacEffect::Deny;
+            }
+        }
+        if rule.effect > final_effect {
+            final_effect = rule.effect;
+        }
+    }
+
+    final_effect
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,6 +817,36 @@ pub struct ClientGoodbyePayload {
     pub reason: String,
 }
 
+/// Typed payload for controlled `0x20` authenticated private service RPC (`Scale` plan).
+/// `service_name` MUST match a locally declared entry in `toolhook.yaml`'s `private_services`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateRpcInvokePayload {
+    pub identity: IdentityEnvelope,
+    pub service_name: String,
+    pub method_path: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_b64: String,
+    #[serde(default)]
+    pub client_cert_sha256: Option<String>,
+    pub deadline_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateRpcResultPayload {
+    pub trace_id: String,
+    pub ok: bool,
+    pub status_code: u16,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_b64: String,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub telemetry: GuardrailTelemetry,
+}
+
 // ---------------------------------------------------------------------------
 // Generic Ed25519 Signed Envelope (Snapshots, Tickets, EdgeGuardrailOverlay)
 // ---------------------------------------------------------------------------
@@ -613,6 +856,62 @@ pub struct SignedEnvelope<T> {
     pub kid: String,
     pub payload: T,
     pub signature_b64: String,
+}
+
+/// Multi-key `Ed25519` verifying keyring for zero-downtime control-plane key rotation (`v1.1.0`).
+#[derive(Clone, Default)]
+pub struct VerifyingKeyRing {
+    keys: BTreeMap<String, VerifyingKey>,
+    fallback: Option<VerifyingKey>,
+}
+
+impl VerifyingKeyRing {
+    pub fn from_single(kid: impl Into<String>, key: VerifyingKey) -> Self {
+        let mut keys = BTreeMap::new();
+        keys.insert(kid.into(), key);
+        Self {
+            keys,
+            fallback: Some(key),
+        }
+    }
+
+    pub fn insert(&mut self, kid: impl Into<String>, key: VerifyingKey) {
+        self.keys.insert(kid.into(), key);
+    }
+
+    pub fn get(&self, kid: &str) -> Option<&VerifyingKey> {
+        self.keys.get(kid).or(self.fallback.as_ref())
+    }
+
+    pub fn verify_envelope<T: Serialize + DeserializeOwned>(
+        &self,
+        env: &SignedEnvelope<T>,
+    ) -> Result<(), WireError> {
+        let Some(vk) = self.get(&env.kid) else {
+            return Err(WireError::Signature(format!(
+                "unknown signing kid '{}'",
+                env.kid
+            )));
+        };
+        env.verify(vk)
+    }
+
+    pub fn verify_receipt(
+        &self,
+        receipt: &ApprovalReceipt,
+        expected_tunnel_id: &str,
+        expected_tool: &str,
+        args_json: &str,
+        now_unix: i64,
+    ) -> Result<(), WireError> {
+        let Some(vk) = self.get(&receipt.kid) else {
+            return Err(WireError::Signature(format!(
+                "unknown receipt signing kid '{}'",
+                receipt.kid
+            )));
+        };
+        receipt.verify(vk, expected_tunnel_id, expected_tool, args_json, now_unix)
+    }
 }
 
 impl<T: Serialize + DeserializeOwned> SignedEnvelope<T> {
@@ -643,6 +942,15 @@ impl<T: Serialize + DeserializeOwned> SignedEnvelope<T> {
 // EdgeGuardrailOverlay & Most-Restrictive-Wins Algebra (∨, ∪, ∩, min)
 // ---------------------------------------------------------------------------
 
+/// PII masking mode (`GRD-03`). Cloud overlays can tighten `Last4 -> Full`, never weaken `Full -> Last4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireMaskMode {
+    #[default]
+    Full,
+    Last4,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalGuardrailConfig {
     pub read_only: bool,
@@ -655,6 +963,10 @@ pub struct LocalGuardrailConfig {
     pub sql_commenter: bool,
     #[serde(default)]
     pub require_approval_tools: Vec<String>,
+    #[serde(default)]
+    pub max_delegation_depth: Option<u8>,
+    #[serde(default)]
+    pub mask_mode: WireMaskMode,
 }
 
 impl Default for LocalGuardrailConfig {
@@ -676,6 +988,8 @@ impl Default for LocalGuardrailConfig {
             max_inflight: 3,
             sql_commenter: false,
             require_approval_tools: vec![],
+            max_delegation_depth: None,
+            mask_mode: WireMaskMode::Full,
         }
     }
 }
@@ -696,6 +1010,10 @@ pub struct EdgeGuardrailOverlay {
     pub enable_sql_commenter: bool,
     #[serde(default)]
     pub require_approval_tools: Vec<String>,
+    #[serde(default)]
+    pub max_delegation_depth: Option<u8>,
+    #[serde(default)]
+    pub force_full_mask: bool,
 }
 
 impl LocalGuardrailConfig {
@@ -755,6 +1073,19 @@ impl LocalGuardrailConfig {
             approval_set.insert(t.to_ascii_lowercase());
         }
 
+        let max_delegation_depth = match (self.max_delegation_depth, overlay.max_delegation_depth) {
+            (Some(l), Some(c)) => Some(l.min(c)),
+            (Some(l), None) => Some(l),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+
+        let mask_mode = if self.mask_mode == WireMaskMode::Full || overlay.force_full_mask {
+            WireMaskMode::Full
+        } else {
+            WireMaskMode::Last4
+        };
+
         Self {
             read_only,
             mask_columns: col_set.into_iter().collect(),
@@ -765,6 +1096,8 @@ impl LocalGuardrailConfig {
             max_inflight,
             sql_commenter: self.sql_commenter || overlay.enable_sql_commenter,
             require_approval_tools: approval_set.into_iter().collect(),
+            max_delegation_depth,
+            mask_mode,
         }
     }
 }
@@ -915,6 +1248,16 @@ pub struct TunnelRouteEntry {
     pub auto_freeze_on_security_event: bool,
     #[serde(default)]
     pub custom_domains: Vec<String>,
+    #[serde(default)]
+    pub abac_rules: Vec<AbacPolicyRule>,
+    #[serde(default)]
+    pub max_delegation_depth: Option<u8>,
+    #[serde(default)]
+    pub private_rpc_enabled: bool,
+    #[serde(default)]
+    pub allowed_mtls_cert_sha256: Vec<String>,
+    #[serde(default)]
+    pub dedicated_relay_id: Option<String>,
     pub scoped_token_hashes: Vec<String>,
     pub hitl_conditions: BTreeMap<String, HitlCondition>,
     pub signed_overlay: Option<SignedEnvelope<EdgeGuardrailOverlay>>,
@@ -1036,6 +1379,8 @@ mod tests {
             max_inflight: 3,
             sql_commenter: false,
             require_approval_tools: vec!["delete_user".into()],
+            max_delegation_depth: None,
+            mask_mode: WireMaskMode::Full,
         };
         // Malicious/looser cloud overlay attempts to disable read_only and raise limits
         let cloud = EdgeGuardrailOverlay {
@@ -1049,6 +1394,8 @@ mod tests {
             max_inflight: Some(50),
             enable_sql_commenter: true,
             require_approval_tools: vec!["refund_order".into()],
+            max_delegation_depth: None,
+            force_full_mask: false,
         };
         let effective = local.merge_tighten(&cloud);
         assert!(
@@ -1182,5 +1529,125 @@ mod tests {
             read_frame_from_stream(&mut bad_r, FrameDirection::CloudToEdge).await,
             Err(WireError::PayloadTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn controlled_0x20_private_rpc_and_abac_delegation_chain() {
+        let mut id = IdentityEnvelope {
+            trace_id: "tr_abac_1".into(),
+            actor_class: ActorClass::AgentDelegated,
+            human_principal: None,
+            agent_principal: AgentPrincipal {
+                platform: "claude_code".into(),
+                client_id: None,
+                token_label: None,
+            },
+            ingress_protocol: "private_rpc".into(),
+            hitl_approval_receipt: None,
+            extensions: BTreeMap::new(),
+        };
+        id.parse_and_attach_delegation_chain(Some("orchestrator -> researcher -> sql_worker"));
+        assert_eq!(id.delegation_depth(), 2);
+        assert_eq!(
+            id.extensions.get("delegation_chain").map(String::as_str),
+            Some("orchestrator>researcher>sql_worker")
+        );
+        id.set_verified_oidc_groups(&["engineering".into(), "finance-approvers".into()]);
+
+        let rpc = PrivateRpcInvokePayload {
+            identity: id.clone(),
+            service_name: "billing-grpc".into(),
+            method_path: "/GetAccount".into(),
+            headers: BTreeMap::new(),
+            body_b64: String::new(),
+            client_cert_sha256: None,
+            deadline_ms: 2000,
+        };
+        let encoded = Frame::encode_private_rpc(FrameType::PrivateRpcInvoke, 9, &rpc).unwrap();
+        assert_eq!(encoded[4], STREAM_KIND_AUTH_PRIVATE_RPC);
+        // Default strict decoder STILL denies 0x20!
+        assert!(matches!(
+            Frame::decode(&encoded, FrameDirection::CloudToEdge),
+            Err(WireError::DisabledL4StreamKind(0x20))
+        ));
+        // Policy-gated decoder allows 0x20 for PrivateRpcInvoke
+        let ok = Frame::decode_with_policy(&encoded, FrameDirection::CloudToEdge, true).unwrap();
+        assert_eq!(ok.frame_type, FrameType::PrivateRpcInvoke);
+        // 0x21 raw L4 stream remains permanently denied even when policy enabled
+        let mut raw_0x21 = encoded.clone();
+        raw_0x21[4] = 0x21;
+        assert!(matches!(
+            Frame::decode_with_policy(&raw_0x21, FrameDirection::CloudToEdge, true),
+            Err(WireError::DisabledL4StreamKind(0x21))
+        ));
+
+        let rules = vec![AbacPolicyRule {
+            tool_glob: "refund_*".into(),
+            actor_classes: vec![],
+            agent_platforms: vec![],
+            required_oidc_groups: vec!["finance-approvers".into()],
+            max_delegation_depth: Some(2),
+            effect: AbacEffect::RequireHitl,
+        }];
+        assert_eq!(
+            evaluate_abac_policies(&rules, Some(2), &id, "refund_order"),
+            AbacEffect::RequireHitl
+        );
+        // Exceeding global max delegation depth denies immediately
+        assert_eq!(
+            evaluate_abac_policies(&rules, Some(1), &id, "refund_order"),
+            AbacEffect::Deny
+        );
+        // Missing required OIDC group denies
+        let mut no_grp = id.clone();
+        no_grp.set_verified_oidc_groups(&["marketing".into()]);
+        assert_eq!(
+            evaluate_abac_policies(&rules, Some(3), &no_grp, "refund_order"),
+            AbacEffect::Deny
+        );
+    }
+
+    #[test]
+    fn verifying_keyring_supports_dual_key_rotation_and_mask_mode_tighten() {
+        let old_sk = SigningKey::generate(&mut OsRng);
+        let new_sk = SigningKey::generate(&mut OsRng);
+        let old_env = SignedEnvelope::sign("cp-k1", &old_sk, json_ping()).unwrap();
+        let new_env = SignedEnvelope::sign("cp-k2", &new_sk, json_ping()).unwrap();
+
+        let mut ring = VerifyingKeyRing::from_single("cp-k1", old_sk.verifying_key());
+        ring.insert("cp-k2", new_sk.verifying_key());
+        assert!(ring.verify_envelope(&old_env).is_ok());
+        assert!(ring.verify_envelope(&new_env).is_ok());
+
+        let unknown =
+            SignedEnvelope::sign("cp-k9", &SigningKey::generate(&mut OsRng), json_ping()).unwrap();
+        assert!(ring.verify_envelope(&unknown).is_err());
+
+        let last4_local = LocalGuardrailConfig {
+            mask_mode: WireMaskMode::Last4,
+            ..LocalGuardrailConfig::default()
+        };
+        let tighten = EdgeGuardrailOverlay {
+            force_full_mask: true,
+            ..EdgeGuardrailOverlay::default()
+        };
+        assert_eq!(
+            last4_local.merge_tighten(&tighten).mask_mode,
+            WireMaskMode::Full
+        );
+        let full_local = LocalGuardrailConfig::default();
+        assert_eq!(
+            full_local
+                .merge_tighten(&EdgeGuardrailOverlay::default())
+                .mask_mode,
+            WireMaskMode::Full
+        );
+    }
+
+    fn json_ping() -> PingPayload {
+        PingPayload {
+            sent_at_ms: 42,
+            is_pong: false,
+        }
     }
 }

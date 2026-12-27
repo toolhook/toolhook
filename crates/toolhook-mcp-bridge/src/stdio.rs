@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
-use toolhook_guardrails::{MaskMode, PiiScrubber};
+use toolhook_guardrails::PiiScrubber;
 use toolhook_i18n::Locale;
 use toolhook_wire::{
     GuardrailTelemetry, LocalGuardrailConfig, McpExtensionRpcPayload, ToolIR, ToolInvokePayload,
@@ -387,7 +387,10 @@ impl UpstreamAdapter for StdioMcpAdapter {
             )
             .await?;
         let raw = resp.get("result").cloned().unwrap_or(resp);
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
         let (scrubbed, pii_masked_count) = scrubber.scrub_json(&raw);
         Ok((
             raw,
@@ -417,7 +420,10 @@ impl UpstreamAdapter for StdioMcpAdapter {
             )
             .await?;
         let raw = resp.get("result").cloned().unwrap_or(resp);
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            crate::mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
         let (scrubbed, pii_masked_count) = scrubber.scrub_json(&raw);
         Ok((
             scrubbed,

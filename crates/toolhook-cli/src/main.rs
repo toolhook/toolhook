@@ -17,13 +17,15 @@ use toolhook_i18n::{tr, Locale, MsgKey};
 use toolhook_inspector::{build_router, CallRecord, InspectorState};
 use toolhook_mcp_bridge::{
     DemoPreset, DemoPresetAdapter, LocalSkillsVault, MySqlReadOnlyAdapter, OpenApiAdapter,
-    PostgresReadOnlyAdapter, ReadOnlySqlPreviewAdapter, SqliteReadOnlyAdapter, StdioMcpAdapter,
-    UpstreamAdapter, WithSkillsAdapter,
+    PostgresReadOnlyAdapter, PrivateServiceAdapter, ReadOnlySqlPreviewAdapter,
+    SqliteReadOnlyAdapter, StdioMcpAdapter, UpstreamAdapter, WithNamedQueriesAdapter,
+    WithSkillsAdapter,
 };
 use toolhook_wire::{
     is_allowed_mcp_extension_method, ClientGoodbyePayload, Frame, FrameType, GuardrailSummary,
     GuardrailTelemetry, LocalGuardrailConfig, McpExtensionResultPayload, McpExtensionRpcPayload,
-    RegisterManifestPayload, SnapshotAckPayload, ToolInvokePayload, ToolResultPayload,
+    PrivateRpcInvokePayload, PrivateRpcResultPayload, RegisterManifestPayload, SnapshotAckPayload,
+    ToolInvokePayload, ToolResultPayload,
 };
 
 #[derive(Parser, Debug)]
@@ -164,6 +166,38 @@ enum Commands {
     },
     /// Gracefully pause an active detached tunnel
     Pause { tunnel_id: Option<String> },
+    /// Inspect status of detached Local Edge daemon tunnels (Coding-Agent friendly)
+    Status { tunnel_id: Option<String> },
+    /// Gracefully stop a detached Local Edge daemon tunnel via SIGTERM
+    Stop { tunnel_id: String },
+    /// Sign in via RFC 8628 browser device authorization code flow
+    Login {
+        #[arg(long, default_value = "https://api.toolhook.dev")]
+        cp_url: String,
+        #[arg(long)]
+        bootstrap_out: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        max_polls: u32,
+    },
+    /// Submit explicit one-line feedback (zero silent background telemetry)
+    Feedback {
+        message: String,
+        #[arg(long, default_value = "general")]
+        category: String,
+        #[arg(long)]
+        trace_id: Option<String>,
+        #[arg(long)]
+        error_code: Option<String>,
+        #[arg(long, default_value = "https://api.toolhook.dev")]
+        cp_url: String,
+    },
+    /// Fetch recent redacted call logs from the local :4040 Inspector
+    Logs {
+        #[arg(long, default_value = "http://127.0.0.1:4040")]
+        inspector_url: String,
+        #[arg(long, default_value_t = 20)]
+        tail: usize,
+    },
 }
 
 #[derive(Serialize)]
@@ -207,6 +241,31 @@ fn parse_csv(raw: Option<String>) -> Vec<String> {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_frame_tunnel_session(
+    conn: FrameTunnelConn,
+    tunnel_id: &str,
+    local_cfg: LocalGuardrailConfig,
+    cp_verify_key: Option<VerifyingKey>,
+    adapter: Arc<dyn UpstreamAdapter>,
+    inspector: InspectorState,
+    locale: Locale,
+    json_mode: bool,
+) -> Result<(), String> {
+    run_frame_tunnel_session_with_private_services(
+        conn,
+        tunnel_id,
+        local_cfg,
+        cp_verify_key,
+        adapter,
+        inspector,
+        locale,
+        json_mode,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_frame_tunnel_session_with_private_services(
     mut conn: FrameTunnelConn,
     tunnel_id: &str,
     local_cfg: LocalGuardrailConfig,
@@ -215,6 +274,7 @@ pub async fn run_frame_tunnel_session(
     inspector: InspectorState,
     locale: Locale,
     json_mode: bool,
+    private_services: Option<Arc<PrivateServiceAdapter>>,
 ) -> Result<(), String> {
     let tools = adapter.manifest();
     let skills = adapter.skills();
@@ -331,6 +391,25 @@ pub async fn run_frame_tunnel_session(
                 }
 
                 let cur_cfg = effective.lock().unwrap().clone();
+                if let Some(max_d) = cur_cfg.max_delegation_depth {
+                    let depth = invoke.identity.delegation_depth();
+                    if depth > max_d {
+                        let res = ToolResultPayload {
+                            trace_id: invoke.identity.trace_id,
+                            ok: false,
+                            result_json: "{}".into(),
+                            error_code: Some("DELEGATION_DEPTH_EXCEEDED".into()),
+                            error_message: Some(format!(
+                                "Sub-agent delegation depth {depth} exceeds local max_delegation_depth {max_d}."
+                            )),
+                            telemetry: GuardrailTelemetry::default(),
+                        };
+                        let out = Frame::encode_cbor(FrameType::ToolResult, frame.stream_id, &res)
+                            .map_err(|e| e.to_string())?;
+                        let _ = conn.tx.send(out).await;
+                        continue;
+                    }
+                }
                 let requires_receipt = cur_cfg
                     .require_approval_tools
                     .iter()
@@ -496,6 +575,61 @@ pub async fn run_frame_tunnel_session(
                     .send(out)
                     .await
                     .map_err(|e| format!("failed to send MCP_EXTENSION_RESULT: {e}"))?;
+            }
+            FrameType::PrivateRpcInvoke => {
+                let req: PrivateRpcInvokePayload =
+                    frame.decode_cbor().map_err(|e| e.to_string())?;
+                let cur_cfg = effective.lock().unwrap().clone();
+                let res = if frozen.load(Ordering::SeqCst) {
+                    PrivateRpcResultPayload {
+                        trace_id: req.identity.trace_id,
+                        ok: false,
+                        status_code: 403,
+                        headers: Default::default(),
+                        body_b64: String::new(),
+                        error_code: Some("TUNNEL_FROZEN".into()),
+                        error_message: Some(tr(locale, MsgKey::ApiErrorTunnelFrozen, &[])),
+                        telemetry: GuardrailTelemetry::default(),
+                    }
+                } else if cur_cfg
+                    .max_delegation_depth
+                    .is_some_and(|max_d| req.identity.delegation_depth() > max_d)
+                {
+                    PrivateRpcResultPayload {
+                        trace_id: req.identity.trace_id,
+                        ok: false,
+                        status_code: 403,
+                        headers: Default::default(),
+                        body_b64: String::new(),
+                        error_code: Some("DELEGATION_DEPTH_EXCEEDED".into()),
+                        error_message: Some(
+                            "Sub-agent delegation depth exceeds local max_delegation_depth.".into(),
+                        ),
+                        telemetry: GuardrailTelemetry::default(),
+                    }
+                } else if let Some(ref svc_adapter) = private_services {
+                    svc_adapter.invoke(&req, &cur_cfg).await
+                } else {
+                    PrivateRpcResultPayload {
+                        trace_id: req.identity.trace_id,
+                        ok: false,
+                        status_code: 403,
+                        headers: Default::default(),
+                        body_b64: String::new(),
+                        error_code: Some("PRIVATE_RPC_DISABLED".into()),
+                        error_message: Some(
+                            "No private_services are configured in local toolhook.yaml.".into(),
+                        ),
+                        telemetry: GuardrailTelemetry::default(),
+                    }
+                };
+                let out =
+                    Frame::encode_private_rpc(FrameType::PrivateRpcResult, frame.stream_id, &res)
+                        .map_err(|e| e.to_string())?;
+                conn.tx
+                    .send(out)
+                    .await
+                    .map_err(|e| format!("failed to send PRIVATE_RPC_RESULT: {e}"))?;
             }
             _ => {}
         }
@@ -1282,6 +1416,36 @@ async fn main() {
             } else {
                 Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
             };
+            let base_adapter: Arc<dyn UpstreamAdapter> =
+                if !yaml_cfg.named_queries.is_empty() || yaml_cfg.disable_adhoc_query {
+                    let dialect = match yaml_cfg
+                        .upstream
+                        .dsn
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                    {
+                        s if s.starts_with("mysql://") => SqlDialectKind::MySql,
+                        s if s.starts_with("sqlite://")
+                            || s.ends_with(".db")
+                            || s.ends_with(".sqlite") =>
+                        {
+                            SqlDialectKind::Sqlite
+                        }
+                        _ => SqlDialectKind::Postgres,
+                    };
+                    match WithNamedQueriesAdapter::new(
+                        base_adapter,
+                        dialect,
+                        yaml_cfg.named_queries.clone(),
+                        yaml_cfg.disable_adhoc_query,
+                    ) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    }
+                } else {
+                    base_adapter
+                };
             let chosen_skills = skills.or(yaml_cfg.skills_dir);
             let adapter: Arc<dyn UpstreamAdapter> =
                 if chosen_skills.is_some() || auto_guardrail_skill {
@@ -1317,9 +1481,25 @@ async fn main() {
                 Ok(c) => c,
                 Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
             };
+            let private_services = if yaml_cfg.private_services.is_empty() {
+                None
+            } else {
+                match PrivateServiceAdapter::from_map(&yaml_cfg.private_services) {
+                    Ok(a) => Some(Arc::new(a)),
+                    Err(e) => emit_error(cli.json, "CONFIG_INVALID", e, "toolhook doctor"),
+                }
+            };
             let inspector = InspectorState::new();
-            if let Err(err) = run_frame_tunnel_session(
-                conn, &tid, local_cfg, None, adapter, inspector, locale, cli.json,
+            if let Err(err) = run_frame_tunnel_session_with_private_services(
+                conn,
+                &tid,
+                local_cfg,
+                None,
+                adapter,
+                inspector,
+                locale,
+                cli.json,
+                private_services,
             )
             .await
             {
@@ -1338,6 +1518,221 @@ async fn main() {
                 );
             } else {
                 println!("Sent CLIENT_GOODBYE (0x14) and paused tunnel.");
+            }
+        }
+        Commands::Status { tunnel_id } => {
+            let dir = toolhook_cli::daemon::run_dir();
+            let list = toolhook_cli::daemon::list_daemons_in(&dir);
+            let filtered: Vec<_> = match tunnel_id {
+                Some(ref id) => list
+                    .into_iter()
+                    .filter(|(r, _)| &r.tunnel_id == id)
+                    .collect(),
+                None => list,
+            };
+            if cli.json {
+                let items: Vec<_> = filtered
+                    .iter()
+                    .map(|(r, alive)| {
+                        serde_json::json!({
+                            "tunnel_id": r.tunnel_id,
+                            "pid": r.pid,
+                            "alive": alive,
+                            "mode": r.mode,
+                            "region": r.region,
+                            "inspector_url": r.inspector_url,
+                            "started_at_utc": r.started_at_utc
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "daemon_status",
+                        "count": items.len(),
+                        "tunnels": items
+                    })
+                );
+            } else if filtered.is_empty() {
+                println!(
+                    "No detached ToolHook daemons recorded in {}.",
+                    dir.display()
+                );
+            } else {
+                for (r, alive) in filtered {
+                    println!(
+                        "{}  pid={}  status={}  region={}  mode={}",
+                        r.tunnel_id,
+                        r.pid,
+                        if alive { "running" } else { "stopped" },
+                        r.region,
+                        r.mode
+                    );
+                }
+            }
+        }
+        Commands::Stop { tunnel_id } => {
+            let dir = toolhook_cli::daemon::run_dir();
+            match toolhook_cli::daemon::stop_daemon_in(&dir, &tunnel_id) {
+                Ok((rec, signaled)) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "daemon_stopped",
+                                "tunnel_id": rec.tunnel_id,
+                                "pid": rec.pid,
+                                "sigterm_sent": signaled
+                            })
+                        );
+                    } else {
+                        println!(
+                            "Stopped daemon {} (pid={}, sigterm_sent={}).",
+                            rec.tunnel_id, rec.pid, signaled
+                        );
+                    }
+                }
+                Err(e) => emit_error(cli.json, "DAEMON_NOT_FOUND", e, "toolhook status --json"),
+            }
+        }
+        Commands::Login {
+            cp_url,
+            bootstrap_out,
+            max_polls,
+        } => {
+            let started =
+                match toolhook_cli::device_login::start_device_authorization(&cp_url).await {
+                    Ok(v) => v,
+                    Err(e) => emit_error(cli.json, "DEVICE_AUTH_FAILED", e, "toolhook doctor"),
+                };
+            let user_code = started["user_code"].as_str().unwrap_or("");
+            let device_code = started["device_code"].as_str().unwrap_or("");
+            let verify_uri = started["verification_uri"]
+                .as_str()
+                .unwrap_or("https://app.toolhook.dev/device");
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "device_auth_started",
+                        "user_code": user_code,
+                        "verification_uri": verify_uri
+                    })
+                );
+            } else {
+                println!("Open {verify_uri} and enter code: {user_code}");
+            }
+            let mut approved = None;
+            for _ in 0..max_polls {
+                match toolhook_cli::device_login::poll_device_authorization_once(
+                    &cp_url,
+                    device_code,
+                )
+                .await
+                {
+                    Ok(Some(val)) => {
+                        approved = Some(val);
+                        break;
+                    }
+                    Ok(None) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+                    Err(e) => emit_error(cli.json, "DEVICE_AUTH_FAILED", e, "toolhook login"),
+                }
+            }
+            let Some(creds) = approved else {
+                emit_error(
+                    cli.json,
+                    "DEVICE_AUTH_TIMEOUT",
+                    "Device authorization timed out before approval.".into(),
+                    "toolhook login",
+                );
+            };
+            let out_path = bootstrap_out.unwrap_or_else(|| {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                home.join(".toolhook").join("bootstrap.json")
+            });
+            if let Err(e) =
+                toolhook_cli::device_login::save_bootstrap_credentials(&out_path, &creds)
+            {
+                emit_error(cli.json, "BOOTSTRAP_WRITE_FAILED", e, "toolhook doctor");
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "login_complete",
+                        "bootstrap_path": out_path.display().to_string(),
+                        "workspace_id": creds.get("workspace_id")
+                    })
+                );
+            } else {
+                println!(
+                    "Login complete. Saved credentials (0600) to {}",
+                    out_path.display()
+                );
+            }
+        }
+        Commands::Feedback {
+            message,
+            category,
+            trace_id,
+            error_code,
+            cp_url,
+        } => {
+            match toolhook_cli::device_login::submit_cli_feedback(
+                &cp_url,
+                &message,
+                &category,
+                trace_id.as_deref(),
+                error_code.as_deref(),
+            )
+            .await
+            {
+                Ok(val) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "event": "feedback_sent", "ticket": val })
+                        );
+                    } else {
+                        println!("Feedback submitted. Thank you!");
+                    }
+                }
+                Err(e) => emit_error(cli.json, "FEEDBACK_FAILED", e, "toolhook doctor"),
+            }
+        }
+        Commands::Logs {
+            inspector_url,
+            tail,
+        } => {
+            let url = format!("{}/api/calls", inspector_url.trim_end_matches('/'));
+            let resp = match reqwest::Client::new().get(&url).send().await {
+                Ok(r) => r,
+                Err(e) => emit_error(
+                    cli.json,
+                    "INSPECTOR_UNREACHABLE",
+                    format!("Failed to reach local Inspector at {url}: {e}"),
+                    "toolhook status --json",
+                ),
+            };
+            let calls: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
+            let slice_start = calls.len().saturating_sub(tail);
+            for item in &calls[slice_start..] {
+                if cli.json {
+                    println!("{item}");
+                } else {
+                    println!(
+                        "{}  {}  ok={}  pii_masked={}  {}ms",
+                        item.get("timestamp").and_then(|v| v.as_str()).unwrap_or(""),
+                        item.get("tool_name").and_then(|v| v.as_str()).unwrap_or(""),
+                        item.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                        item.get("pii_masked_count")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        item.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0)
+                    );
+                }
             }
         }
     }

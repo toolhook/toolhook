@@ -14,8 +14,8 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 use toolhook_wire::{
-    read_frame_from_stream, write_frame_to_stream, write_stream_ticket, Frame, FrameDirection,
-    RelayEndpoint, QUIC_ALPN,
+    read_frame_from_stream_with_policy, write_frame_to_stream, write_stream_ticket, Frame,
+    FrameDirection, RelayEndpoint, QUIC_ALPN,
 };
 
 pub const HAPPY_EYEBALLS_FALLBACK_DELAY: Duration = Duration::from_millis(150);
@@ -215,7 +215,7 @@ async fn dial_quic(
         let _ep = endpoint;
         let _conn = connection;
         while let Ok(Some(frame)) =
-            read_frame_from_stream(&mut recv, FrameDirection::CloudToEdge).await
+            read_frame_from_stream_with_policy(&mut recv, FrameDirection::CloudToEdge, true).await
         {
             if in_tx.send(frame).await.is_err() {
                 break;
@@ -267,7 +267,8 @@ async fn dial_websocket(ws_url: &str, ticket: &str) -> Result<FrameTunnelConn, S
                 }
                 continue;
             };
-            let Ok(frame) = Frame::decode(&bin, FrameDirection::CloudToEdge) else {
+            let Ok(frame) = Frame::decode_with_policy(&bin, FrameDirection::CloudToEdge, true)
+            else {
                 break;
             };
             if in_tx.send(frame).await.is_err() {

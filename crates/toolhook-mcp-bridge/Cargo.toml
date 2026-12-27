@@ -21,6 +21,7 @@ mysql_async = { workspace = true }
 rusqlite = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+base64 = { workspace = true }
 regex = "1.11"
 
 [target.'cfg(unix)'.dependencies]

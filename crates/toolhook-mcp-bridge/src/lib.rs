@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 
 pub mod demo;
 pub mod mysql;
+pub mod named_queries;
 pub mod openapi;
 pub mod postgres;
+pub mod private_service;
 pub mod sandbox;
 pub mod skills;
 pub mod sqlite;
@@ -14,8 +16,17 @@ pub mod stdio;
 
 pub use demo::{DemoPreset, DemoPresetAdapter};
 pub use mysql::MySqlReadOnlyAdapter;
+pub use named_queries::{NamedSqlQuerySpec, WithNamedQueriesAdapter};
 pub use openapi::OpenApiAdapter;
 pub use postgres::PostgresReadOnlyAdapter;
+pub use private_service::PrivateServiceAdapter;
+
+pub(crate) fn mask_mode_from_wire(mode: toolhook_wire::WireMaskMode) -> MaskMode {
+    match mode {
+        toolhook_wire::WireMaskMode::Full => MaskMode::Full,
+        toolhook_wire::WireMaskMode::Last4 => MaskMode::Last4,
+    }
+}
 pub use sandbox::{build_isolated_stdio_command, generate_macos_seatbelt_profile, SandboxTier};
 pub use skills::{LocalSkillsVault, WithSkillsAdapter};
 pub use sqlite::SqliteReadOnlyAdapter;
@@ -372,7 +383,10 @@ impl UpstreamAdapter for ReadOnlySqlPreviewAdapter {
                 code: "INVALID_ARGS_JSON".into(),
                 message: e.to_string(),
             })?;
-        let scrubber = PiiScrubber::new(&effective_guardrails.mask_columns, MaskMode::Full);
+        let scrubber = PiiScrubber::new(
+            &effective_guardrails.mask_columns,
+            mask_mode_from_wire(effective_guardrails.mask_mode),
+        );
 
         match invoke.tool_name.as_str() {
             "list_tables" => {
