@@ -171,4 +171,26 @@ guardrails:
         assert_eq!(local.max_rows, 50);
         assert_eq!(local.require_approval_tools, vec!["cancel_appointment"]);
     }
+
+    #[test]
+    fn validates_all_five_official_starter_packs() {
+        let examples_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let packs = [
+            "dental-clinic-vapi-readonly",
+            "ecommerce-refund-guard",
+            "n8n-onprem-erp-bridge",
+            "aws-private-rds-claude-ios",
+            "home-assistant-mobile-approval",
+        ];
+        for pack in packs {
+            let path = examples_dir.join(pack).join("toolhook.yaml");
+            assert!(path.exists(), "missing starter pack: {}", path.display());
+            let cfg = ToolhookYamlConfig::from_path(&path)
+                .unwrap_or_else(|e| panic!("pack {pack} failed validation: {e}"));
+            assert!(
+                cfg.guardrails.read_only,
+                "pack {pack} must default to read_only"
+            );
+        }
+    }
 }

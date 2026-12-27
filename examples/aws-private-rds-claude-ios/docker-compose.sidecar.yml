@@ -1,0 +1,21 @@
+# Zero-bastion VPC sidecar for exposing private AWS RDS read-only to Claude Web / iOS.
+# Requires zero inbound Security Group rules (outbound TCP/UDP 443 only).
+services:
+  toolhook-edge:
+    image: ghcr.io/toolhook/toolhook:1.0.0
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      TZ: UTC
+      TOOLHOOK_TOKEN: "${TOOLHOOK_TOKEN}"
+      RDS_READONLY_DSN: "${RDS_READONLY_DSN}"
+    volumes:
+      - ./toolhook.yaml:/etc/toolhook/toolhook.yaml:ro
+    command: ["up", "--config", "/etc/toolhook/toolhook.yaml"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

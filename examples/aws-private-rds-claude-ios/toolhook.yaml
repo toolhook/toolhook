@@ -1,0 +1,32 @@
+version: 1
+region: us-east
+tunnel_id: aws-private-rds-claude
+custom_domain: rds-mcp.internal.example
+
+upstream:
+  # Run this sidecar inside your private VPC subnet with zero inbound ports or bastion hosts.
+  # Inject RDS_READONLY_DSN via Docker secrets / AWS Secrets Manager at runtime.
+  dsn: postgres://toolhook_ro:change_me@private-rds.cluster-ro.us-east-1.rds.amazonaws.com:5432/analytics
+  isolate: true
+
+guardrails:
+  read_only: true
+  mask_columns:
+    - ssn
+    - email
+    - phone
+    - billing_address
+    - card_last4
+    - api_key
+  allowed_tables:
+    - orders_summary
+    - customers_public
+    - subscription_metrics
+  max_rows: 100
+  timeout_ms: 5000
+  rate_limit_rpm: 30
+  max_inflight: 3
+  sql_commenter: true
+  require_approval_tools:
+    - export_cohort_csv
+  auto_freeze_on_anomaly: true

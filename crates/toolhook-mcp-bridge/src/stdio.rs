@@ -15,9 +15,10 @@ use toolhook_wire::{
     GuardrailTelemetry, LocalGuardrailConfig, McpExtensionRpcPayload, ToolIR, ToolInvokePayload,
 };
 
+use crate::sandbox::{build_isolated_stdio_command, SandboxTier};
 use crate::{
-    build_cleanroom_command, next_restart_backoff, parse_jsonrpc_stdout_line,
-    spawn_stderr_collector, BridgeError, StderrRingBuffer, UpstreamAdapter,
+    next_restart_backoff, parse_jsonrpc_stdout_line, spawn_stderr_collector, BridgeError,
+    StderrRingBuffer, UpstreamAdapter,
 };
 
 struct StdioProcess {
@@ -33,6 +34,7 @@ pub struct StdioMcpAdapter {
     program: String,
     args: Vec<String>,
     isolate: bool,
+    sandbox_tier: SandboxTier,
     env_allow: Vec<String>,
     next_id: AtomicU64,
     proc: Arc<Mutex<Option<StdioProcess>>>,
@@ -108,12 +110,14 @@ impl StdioMcpAdapter {
         env_allow: Vec<String>,
     ) -> Result<Self, BridgeError> {
         let stderr_ring = StderrRingBuffer::default();
-        let initial = spawn_child_process(&program, &args, isolate, &env_allow, &stderr_ring)?;
+        let (initial, sandbox_tier) =
+            spawn_child_process(&program, &args, isolate, &env_allow, &stderr_ring)?;
 
         let mut adapter = Self {
             program,
             args,
             isolate,
+            sandbox_tier,
             env_allow,
             next_id: AtomicU64::new(1),
             proc: Arc::new(Mutex::new(Some(initial))),
@@ -124,6 +128,10 @@ impl StdioMcpAdapter {
         };
         adapter.initialize_session().await?;
         Ok(adapter)
+    }
+
+    pub fn sandbox_tier(&self) -> SandboxTier {
+        self.sandbox_tier
     }
 
     pub fn stderr_snapshot(&self) -> String {
@@ -239,7 +247,7 @@ impl StdioMcpAdapter {
             });
         };
         tokio::time::sleep(delay.min(Duration::from_millis(250))).await;
-        let fresh = spawn_child_process(
+        let (fresh, _tier) = spawn_child_process(
             &self.program,
             &self.args,
             self.isolate,
@@ -313,16 +321,16 @@ fn spawn_child_process(
     isolate: bool,
     env_allow: &[String],
     stderr_ring: &StderrRingBuffer,
-) -> Result<StdioProcess, BridgeError> {
-    let mut cmd = if isolate {
-        build_cleanroom_command(program, args, env_allow)
+) -> Result<(StdioProcess, SandboxTier), BridgeError> {
+    let (mut cmd, sandbox_tier) = if isolate {
+        build_isolated_stdio_command(program, args, env_allow)
     } else {
         let mut c = Command::new(program);
         c.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        c
+        (c, SandboxTier::Disabled)
     };
 
     let mut child = cmd.spawn().map_err(|e| {
@@ -339,11 +347,14 @@ fn spawn_child_process(
     if let Some(stderr) = child.stderr.take() {
         drop(spawn_stderr_collector(stderr, stderr_ring.clone()));
     }
-    Ok(StdioProcess {
-        child,
-        stdin,
-        stdout: BufReader::new(stdout),
-    })
+    Ok((
+        StdioProcess {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        },
+        sandbox_tier,
+    ))
 }
 
 #[async_trait]

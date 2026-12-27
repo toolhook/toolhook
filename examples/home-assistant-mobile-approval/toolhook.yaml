@@ -1,0 +1,31 @@
+version: 1
+region: auto
+tunnel_id: home-assistant-mobile
+custom_domain: home-mcp.example.org
+
+upstream:
+  # Self-hosted Home Assistant OpenAPI or local MCP server (origin-pinned, zero redirects).
+  # Pass your long-lived Home Assistant token only through env_allow when using stdio MCP.
+  openapi: http://127.0.0.1:8123/api/openapi.json
+  isolate: true
+  env_allow:
+    - HASS_TOKEN
+
+guardrails:
+  read_only: true
+  mask_columns:
+    - latitude
+    - longitude
+    - wifi_password
+    - access_token
+    - pin_code
+  max_rows: 50
+  timeout_ms: 4000
+  rate_limit_rpm: 20
+  max_inflight: 2
+  sql_commenter: false
+  require_approval_tools:
+    - unlock_door
+    - open_garage
+    - disarm_alarm
+  auto_freeze_on_anomaly: true

@@ -2849,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-check"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "reqwest",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-cli"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-guardrails"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "aho-corasick",
  "glob",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-i18n"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-inspector"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2927,11 +2927,12 @@ dependencies = [
 
 [[package]]
 name = "toolhook-mcp-bridge"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "libc",
  "mysql_async",
  "regex",
  "reqwest",
@@ -2950,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "toolhook-wire"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -1,0 +1,38 @@
+{
+  "name": "n8n-nodes-toolhook",
+  "version": "1.0.0",
+  "description": "Official n8n community node for ToolHook zero-port MCP gateways, read-only guardrails, OpenAPI actions, and human-in-the-loop (HITL) approvals.",
+  "license": "Apache-2.0",
+  "homepage": "https://toolhook.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/toolhook/toolhook.git",
+    "directory": "packages/n8n-nodes-toolhook"
+  },
+  "keywords": [
+    "n8n-community-node-package",
+    "toolhook",
+    "mcp",
+    "guardrails",
+    "hitl"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [
+      "dist/credentials/ToolHookApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/ToolHook/ToolHook.node.js"
+    ]
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/node.test.mjs"
+  }
+}
