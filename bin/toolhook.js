@@ -64,6 +64,7 @@ Zero-port private tunnel, zero-config OAuth 2.1, and open-source local guardrail
 
 Usage:
   npx toolhook check <remote-mcp-url>   Diagnose HTTPS, CORS, RFC 9728, RFC 8414 & DCR readiness
+  npx toolhook upgrade                  Show upgrade command for npm/npx installations
   npx toolhook --version                Print CLI version
   npx toolhook --help                   Show this help message
 
@@ -221,6 +222,12 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
 }
 if (cmd === "--version" || cmd === "-v") {
   console.log(VERSION);
+  process.exit(0);
+}
+if (cmd === "upgrade") {
+  console.log("Update via npm/npx without overwriting package-manager ownership:");
+  console.log("  npx toolhook@latest");
+  console.log("  npm install -g toolhook@latest");
   process.exit(0);
 }
 if (cmd === "check") {

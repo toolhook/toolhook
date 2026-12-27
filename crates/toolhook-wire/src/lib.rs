@@ -755,6 +755,169 @@ pub struct RelayEndpoint {
     pub priority: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionNotice {
+    /// `"update_available"` or `"upgrade_required"`.
+    pub status: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub recommended_version: String,
+    pub min_supported_version: String,
+    pub release_notes_url: String,
+    #[serde(default)]
+    pub security_advisory: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientVersionPolicy {
+    pub latest_version: String,
+    pub recommended_version: String,
+    pub min_supported_version: String,
+    pub release_notes_url: String,
+    #[serde(default)]
+    pub security_advisory: Option<String>,
+}
+
+impl Default for ClientVersionPolicy {
+    fn default() -> Self {
+        let ver = env!("CARGO_PKG_VERSION").to_owned();
+        Self {
+            latest_version: ver.clone(),
+            recommended_version: ver,
+            min_supported_version: "0.1.0-alpha.1".to_owned(),
+            release_notes_url: "https://github.com/toolhook/toolhook/releases/latest".to_owned(),
+            security_advisory: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionEval {
+    Current,
+    UpdateAvailable(VersionNotice),
+    Blocked(VersionNotice),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVerLite {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
+}
+
+impl SemVerLite {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let no_prefix = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let no_build = no_prefix.split('+').next().unwrap_or(no_prefix);
+        let (core, pre) = match no_build.split_once('-') {
+            Some((c, p)) => (c, Some(p.to_owned()).filter(|s| !s.is_empty())),
+            None => (no_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            prerelease: pre,
+        })
+    }
+}
+
+impl Ord for SemVerLite {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
+            Ordering::Equal => match (&self.prerelease, &other.prerelease) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => {
+                    let mut ai = a.split('.');
+                    let mut bi = b.split('.');
+                    loop {
+                        match (ai.next(), bi.next()) {
+                            (None, None) => return Ordering::Equal,
+                            (None, Some(_)) => return Ordering::Less,
+                            (Some(_), None) => return Ordering::Greater,
+                            (Some(sa), Some(sb)) => {
+                                let ord = match (
+                                    sa.chars().all(|c| c.is_ascii_digit()),
+                                    sb.chars().all(|c| c.is_ascii_digit()),
+                                ) {
+                                    (true, true) => sa
+                                        .parse::<u64>()
+                                        .unwrap_or(0)
+                                        .cmp(&sb.parse::<u64>().unwrap_or(0)),
+                                    (true, false) => Ordering::Less,
+                                    (false, true) => Ordering::Greater,
+                                    (false, false) => sa.cmp(sb),
+                                };
+                                if ord != Ordering::Equal {
+                                    return ord;
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for SemVerLite {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Zero-dependency SemVer 2.0 comparator handling optional `v` prefix, `+build`, and `-prerelease`.
+pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
+    match (SemVerLite::parse(a), SemVerLite::parse(b)) {
+        (Some(va), Some(vb)) => va.cmp(&vb),
+        _ => a.trim().cmp(b.trim()),
+    }
+}
+
+impl ClientVersionPolicy {
+    pub fn evaluate(&self, client_version: &str) -> VersionEval {
+        if compare_semver(client_version, &self.min_supported_version).is_lt() {
+            VersionEval::Blocked(VersionNotice {
+                status: "upgrade_required".to_owned(),
+                current_version: client_version.to_owned(),
+                latest_version: self.latest_version.clone(),
+                recommended_version: self.recommended_version.clone(),
+                min_supported_version: self.min_supported_version.clone(),
+                release_notes_url: self.release_notes_url.clone(),
+                security_advisory: self.security_advisory.clone(),
+            })
+        } else if compare_semver(client_version, &self.recommended_version).is_lt() {
+            VersionEval::UpdateAvailable(VersionNotice {
+                status: "update_available".to_owned(),
+                current_version: client_version.to_owned(),
+                latest_version: self.latest_version.clone(),
+                recommended_version: self.recommended_version.clone(),
+                min_supported_version: self.min_supported_version.clone(),
+                release_notes_url: self.release_notes_url.clone(),
+                security_advisory: self.security_advisory.clone(),
+            })
+        } else {
+            VersionEval::Current
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotAckPayload {
     pub tunnel_id: String,
@@ -763,6 +926,8 @@ pub struct SnapshotAckPayload {
     pub max_response_bytes: usize,
     pub rate_limit_rpm: u32,
     pub signed_overlay: Option<SignedEnvelope<EdgeGuardrailOverlay>>,
+    #[serde(default)]
+    pub version_notice: Option<VersionNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1339,6 +1504,8 @@ pub struct RoutingSnapshot {
     pub issued_at: i64,
     pub routes: Vec<TunnelRouteEntry>,
     pub relays: Vec<RelayEndpoint>,
+    #[serde(default)]
+    pub client_version_policy: Option<ClientVersionPolicy>,
 }
 
 #[cfg(test)]
@@ -1362,6 +1529,57 @@ mod tests {
         let decoded: SignedEnvelope<OAuthAccessClaims> = serde_json::from_slice(&raw).unwrap();
         ring.verify_envelope(&decoded).unwrap();
         assert_eq!(decoded.payload, claims);
+    }
+
+    #[test]
+    fn semver_compare_and_client_version_policy_three_tiers() {
+        use std::cmp::Ordering;
+        assert_eq!(
+            compare_semver("0.1.0-alpha.1", "0.1.0-rc.1"),
+            Ordering::Less
+        );
+        assert_eq!(compare_semver("0.1.0-rc.1", "0.1.0"), Ordering::Less);
+        assert_eq!(compare_semver("v1.1.0", "1.2.0"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0+build.42", "1.2.0"), Ordering::Equal);
+        assert_eq!(compare_semver("1.2.10", "1.2.2"), Ordering::Greater);
+        assert_eq!(
+            compare_semver("1.2.0-beta.2", "1.2.0-beta.10"),
+            Ordering::Less
+        );
+
+        let policy = ClientVersionPolicy {
+            latest_version: "1.2.0".into(),
+            recommended_version: "1.2.0".into(),
+            min_supported_version: "1.0.0".into(),
+            release_notes_url: "https://github.com/toolhook/toolhook/releases/tag/v1.2.0".into(),
+            security_advisory: Some("CVE-TEST-0001".into()),
+        };
+
+        assert_eq!(policy.evaluate("1.2.0"), VersionEval::Current);
+        assert_eq!(policy.evaluate("1.3.0"), VersionEval::Current);
+        match policy.evaluate("1.1.0") {
+            VersionEval::UpdateAvailable(n) => {
+                assert_eq!(n.status, "update_available");
+                assert_eq!(n.latest_version, "1.2.0");
+            }
+            other => panic!("expected UpdateAvailable, got {other:?}"),
+        }
+        match policy.evaluate("0.9.9") {
+            VersionEval::Blocked(n) => {
+                assert_eq!(n.status, "upgrade_required");
+                assert_eq!(n.security_advisory.as_deref(), Some("CVE-TEST-0001"));
+            }
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+
+        // Backward compatibility when new optional fields are omitted
+        let legacy_snap = r#"{"version":1,"issued_at":10,"routes":[],"relays":[]}"#;
+        let decoded_snap: RoutingSnapshot = serde_json::from_str(legacy_snap).unwrap();
+        assert!(decoded_snap.client_version_policy.is_none());
+
+        let legacy_ack = r#"{"tunnel_id":"t1","snapshot_version":1,"relays":[],"max_response_bytes":1024,"rate_limit_rpm":30,"signed_overlay":null}"#;
+        let decoded_ack: SnapshotAckPayload = serde_json::from_str(legacy_ack).unwrap();
+        assert!(decoded_ack.version_notice.is_none());
     }
 
     #[test]

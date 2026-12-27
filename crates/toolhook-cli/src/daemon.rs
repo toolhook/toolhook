@@ -14,6 +14,8 @@ pub struct DaemonRecord {
     pub started_at_utc: String,
     pub inspector_url: Option<String>,
     pub log_path: Option<String>,
+    #[serde(default)]
+    pub binary_version: Option<String>,
 }
 
 pub fn run_dir() -> PathBuf {
@@ -63,6 +65,7 @@ pub fn write_daemon_record_in(
         started_at_utc: Utc::now().to_rfc3339(),
         inspector_url,
         log_path,
+        binary_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
     let path = record_path_in(dir, &rec.tunnel_id)?;
     let bytes = serde_json::to_vec_pretty(&rec).map_err(|e| e.to_string())?;

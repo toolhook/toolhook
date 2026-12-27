@@ -1,5 +1,6 @@
 ---
 name: toolhook-skill
+version: "1.2.0"
 description: Connect private databases, local stdio MCP servers, internal OpenAPI services, and SEP-2640 SKILL.md directories to Cloud AI Agents (Claude Web/iOS, ChatGPT, Cursor Cloud, Vapi, Retell, n8n Cloud) using the Apache-2.0 ToolHook Local Edge CLI.
 ---
 
@@ -64,3 +65,12 @@ npx toolhook pause <tunnel_id> --json
 ```
 
 Sends `CLIENT_GOODBYE (0x14)` so the control plane suppresses the 60-second unplanned-disconnect alert.
+
+### 7. Check & Upgrade Local Edge CLI and Agent Skill
+
+```bash
+toolhook upgrade --check --json
+toolhook upgrade --skill --json
+```
+
+Reads `https://get.toolhook.dev/manifest.json` on explicit invocation (zero silent background telemetry), respects package-manager ownership (Homebrew/npm/Docker), verifies `SHA-256` before atomic replacement on standalone installs, and syncs the embedded `SKILL.md`.

@@ -200,6 +200,27 @@ enum Commands {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Check for updates, upgrade standalone binary (SHA-256 + atomic rename), or sync agent SKILL.md
+    Upgrade {
+        /// Read-only version check against release manifest
+        #[arg(long)]
+        check: bool,
+        /// Pin a specific target release version (e.g., 1.2.0)
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even if current binary version >= target version
+        #[arg(long)]
+        force: bool,
+        /// Sync embedded Coding-Agent toolhook-skill/SKILL.md
+        #[arg(long)]
+        skill: bool,
+        /// Override target directory for SKILL.md sync
+        #[arg(long)]
+        skill_dir: Option<PathBuf>,
+        /// Override release manifest URL
+        #[arg(long, default_value = "https://get.toolhook.dev/manifest.json")]
+        manifest_url: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -241,10 +262,11 @@ fn parse_csv(raw: Option<String>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionOutcome {
     GracefulStop,
     Frozen,
+    UpgradeRequired(String),
     Disconnected,
 }
 
@@ -460,6 +482,20 @@ fn maybe_detach_self(tunnel_id: &str, mode: &str, region: &str, json_mode: bool)
     }
 }
 
+fn emit_tunnel_err(json_mode: bool, err: String) -> ! {
+    if let Some(detail) = err.strip_prefix("CLIENT_UPGRADE_REQUIRED:") {
+        let ch = toolhook_cli::upgrade::detect_current_install_channel();
+        let fix = toolhook_cli::upgrade::recommended_upgrade_command(ch, None);
+        emit_error(
+            json_mode,
+            "CLIENT_UPGRADE_REQUIRED",
+            format!("Relay rejected outdated client ({detail})."),
+            &fix,
+        );
+    }
+    emit_error(json_mode, "TUNNEL_FAILED", err, "toolhook doctor");
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_and_run_with_failover(
     boot: &ResolvedCliBootstrap,
@@ -503,6 +539,9 @@ async fn connect_and_run_with_failover(
                 .await?
                 {
                     SessionOutcome::GracefulStop | SessionOutcome::Frozen => return Ok(()),
+                    SessionOutcome::UpgradeRequired(reason) => {
+                        return Err(format!("CLIENT_UPGRADE_REQUIRED:{reason}"));
+                    }
                     SessionOutcome::Disconnected => {
                         let backoff_secs = (1u64 << attempt.min(3)).min(8);
                         attempt = attempt.saturating_add(1);
@@ -729,8 +768,15 @@ pub async fn run_frame_tunnel_session_with_outcome(
                 }
                 if !ready_emitted {
                     ready_emitted = true;
+                    let install_ch = toolhook_cli::upgrade::detect_current_install_channel();
+                    let upg_cmd = ack.version_notice.as_ref().map(|n| {
+                        toolhook_cli::upgrade::recommended_upgrade_command(
+                            install_ch,
+                            Some(&n.latest_version),
+                        )
+                    });
                     if json_mode {
-                        let event = serde_json::json!({
+                        let mut event = serde_json::json!({
                             "event": "tunnel_ready",
                             "tunnel_id": tunnel_id,
                             "slug": public_slug,
@@ -741,6 +787,13 @@ pub async fn run_frame_tunnel_session_with_outcome(
                             "read_only": effective.lock().unwrap().read_only,
                             "token_estimate": token_estimate
                         });
+                        if let Some(notice) = &ack.version_notice {
+                            event["version_notice"] =
+                                serde_json::to_value(notice).unwrap_or(serde_json::Value::Null);
+                            if let Some(cmd) = &upg_cmd {
+                                event["upgrade_command"] = serde_json::json!(cmd);
+                            }
+                        }
                         println!("{event}");
                     } else {
                         let msg_key = match conn.kind {
@@ -748,6 +801,15 @@ pub async fn run_frame_tunnel_session_with_outcome(
                             TransportKind::WebSocket => MsgKey::CliTransportWsFallback,
                         };
                         println!("{}", tr(locale, msg_key, &[]));
+                        if let (Some(notice), Some(cmd)) = (&ack.version_notice, &upg_cmd) {
+                            eprintln!(
+                                "[INFO] Update available: {} -> {} (notes: {}). Run: {}",
+                                notice.current_version,
+                                notice.latest_version,
+                                notice.release_notes_url,
+                                cmd
+                            );
+                        }
                     }
                 }
             }
@@ -765,17 +827,29 @@ pub async fn run_frame_tunnel_session_with_outcome(
             }
             FrameType::ControlFreeze => {
                 frozen.store(true, Ordering::SeqCst);
+                let freeze_reason = frame
+                    .decode_cbor::<toolhook_wire::ControlFreezePayload>()
+                    .map(|p| p.reason)
+                    .unwrap_or_default();
                 let bye = Frame::encode_cbor(
                     FrameType::ClientGoodbye,
                     0,
                     &ClientGoodbyePayload {
                         tunnel_id: tunnel_id.to_owned(),
-                        reason: "control_freeze".into(),
+                        reason: if freeze_reason.starts_with("client_upgrade_required") {
+                            "client_upgrade_required".into()
+                        } else {
+                            "control_freeze".into()
+                        },
                     },
                 )
                 .map_err(|e| e.to_string())?;
                 let _ = conn.tx.send(bye).await;
-                session_outcome = SessionOutcome::Frozen;
+                if freeze_reason.starts_with("client_upgrade_required") {
+                    session_outcome = SessionOutcome::UpgradeRequired(freeze_reason);
+                } else {
+                    session_outcome = SessionOutcome::Frozen;
+                }
                 break;
             }
             FrameType::ToolInvoke => {
@@ -1285,11 +1359,31 @@ async fn main() {
             let inspector_free = TcpListener::bind("127.0.0.1:4040").await.is_ok();
             let config_exists = PathBuf::from("toolhook.yaml").exists();
             let clock_utc = chrono::Utc::now().to_rfc3339();
+            let ch = toolhook_cli::upgrade::detect_current_install_channel();
+            let upg_cmd = toolhook_cli::upgrade::recommended_upgrade_command(ch, None);
+            let skill = toolhook_cli::upgrade::inspect_skill_at(
+                &toolhook_cli::upgrade::default_skill_path(),
+            );
+            let outdated_daemons =
+                toolhook_cli::daemon::list_daemons_in(&toolhook_cli::daemon::run_dir())
+                    .into_iter()
+                    .filter(|(r, alive)| {
+                        *alive
+                            && r.binary_version
+                                .as_deref()
+                                .is_some_and(|v| v != env!("CARGO_PKG_VERSION"))
+                    })
+                    .count();
             if cli.json {
                 let out = serde_json::json!({
                     "ok": true,
                     "locale": locale.code(),
                     "version": env!("CARGO_PKG_VERSION"),
+                    "install_channel": ch.as_str(),
+                    "upgrade_command": upg_cmd,
+                    "skill_installed": skill.installed,
+                    "skill_up_to_date": skill.up_to_date,
+                    "outdated_daemons": outdated_daemons,
                     "clock_utc": clock_utc,
                     "inspector_port_4040_available": inspector_free,
                     "config_yaml_found": config_exists,
@@ -1299,6 +1393,15 @@ async fn main() {
             } else {
                 println!("{}", tr(locale, MsgKey::CliDoctorOk, &[]));
                 println!("  version: {}", env!("CARGO_PKG_VERSION"));
+                println!("  install_channel: {}", ch.as_str());
+                println!("  upgrade_command: {upg_cmd}");
+                println!(
+                    "  skill_installed: {} (up_to_date={})",
+                    skill.installed, skill.up_to_date
+                );
+                if outdated_daemons > 0 {
+                    println!("  warning: {outdated_daemons} running daemon(s) differ from disk binary version; restart to apply upgrade.");
+                }
                 println!("  locale: {}", locale.code());
                 println!("  clock_utc: {clock_utc}");
                 println!("  inspector_4040_available: {inspector_free}");
@@ -1432,7 +1535,7 @@ async fn main() {
             )
             .await
             {
-                emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                emit_tunnel_err(cli.json, err);
             }
         }
         Commands::Expose {
@@ -1523,7 +1626,7 @@ async fn main() {
                 )
                 .await
                 {
-                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                    emit_tunnel_err(cli.json, err);
                 }
                 return;
             }
@@ -1564,7 +1667,7 @@ async fn main() {
                 )
                 .await
                 {
-                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                    emit_tunnel_err(cli.json, err);
                 }
                 return;
             }
@@ -1921,7 +2024,7 @@ async fn main() {
             )
             .await
             {
-                emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                emit_tunnel_err(cli.json, err);
             }
         }
         Commands::Pause { tunnel_id } => {
@@ -1952,12 +2055,18 @@ async fn main() {
                 let items: Vec<_> = filtered
                     .iter()
                     .map(|(r, alive)| {
+                        let version_drift = r
+                            .binary_version
+                            .as_deref()
+                            .is_some_and(|v| v != env!("CARGO_PKG_VERSION"));
                         serde_json::json!({
                             "tunnel_id": r.tunnel_id,
                             "pid": r.pid,
                             "alive": alive,
                             "mode": r.mode,
                             "region": r.region,
+                            "binary_version": r.binary_version,
+                            "version_drift": version_drift,
                             "inspector_url": r.inspector_url,
                             "started_at_utc": r.started_at_utc
                         })
@@ -1978,13 +2087,24 @@ async fn main() {
                 );
             } else {
                 for (r, alive) in filtered {
+                    let drift = if alive
+                        && r.binary_version
+                            .as_deref()
+                            .is_some_and(|v| v != env!("CARGO_PKG_VERSION"))
+                    {
+                        "  [restart to apply upgrade]"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "{}  pid={}  status={}  region={}  mode={}",
+                        "{}  pid={}  status={}  region={}  mode={}  ver={}{}",
                         r.tunnel_id,
                         r.pid,
                         if alive { "running" } else { "stopped" },
                         r.region,
-                        r.mode
+                        r.mode,
+                        r.binary_version.as_deref().unwrap_or("unknown"),
+                        drift
                     );
                 }
             }
@@ -2200,6 +2320,177 @@ async fn main() {
                         item.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0)
                     );
                 }
+            }
+        }
+        Commands::Upgrade {
+            check,
+            version,
+            force,
+            skill,
+            skill_dir,
+            manifest_url,
+        } => {
+            let current_ver = env!("CARGO_PKG_VERSION");
+            let channel = toolhook_cli::upgrade::detect_current_install_channel();
+            let skill_path = skill_dir
+                .map(|d| d.join("SKILL.md"))
+                .unwrap_or_else(toolhook_cli::upgrade::default_skill_path);
+
+            let skill_result = if skill {
+                match toolhook_cli::upgrade::sync_skill_at(&skill_path) {
+                    Ok(st) => Some(st),
+                    Err(e) => emit_error(cli.json, "SKILL_SYNC_FAILED", e, "toolhook doctor"),
+                }
+            } else {
+                None
+            };
+
+            if skill && !check && version.is_none() && !force {
+                let st = skill_result.unwrap();
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "skill_synced",
+                            "skill": st
+                        })
+                    );
+                } else {
+                    println!(
+                        "Synced toolhook-skill v{} to {}.",
+                        st.embedded_version, st.path
+                    );
+                }
+                return;
+            }
+
+            let manifest = match toolhook_cli::upgrade::fetch_release_manifest(&manifest_url).await
+            {
+                Ok(m) => m,
+                Err(e) => emit_error(
+                    cli.json,
+                    "UPGRADE_MANIFEST_FAILED",
+                    e.to_string(),
+                    "Check network access to https://get.toolhook.dev/manifest.json",
+                ),
+            };
+            let target_ver = version
+                .as_deref()
+                .map(|v| v.trim_start_matches('v'))
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&manifest.latest_version);
+            let update_available = toolhook_wire::compare_semver(current_ver, target_ver).is_lt();
+            let upgrade_required =
+                toolhook_wire::compare_semver(current_ver, &manifest.min_supported_version).is_lt();
+            let upg_cmd =
+                toolhook_cli::upgrade::recommended_upgrade_command(channel, Some(target_ver));
+
+            if check {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "upgrade_check",
+                            "current_version": current_ver,
+                            "latest_version": manifest.latest_version,
+                            "recommended_version": manifest.recommended_version,
+                            "min_supported_version": manifest.min_supported_version,
+                            "update_available": update_available,
+                            "upgrade_required": upgrade_required,
+                            "install_channel": channel.as_str(),
+                            "upgrade_command": upg_cmd,
+                            "release_notes_url": manifest.release_notes_url,
+                            "security_advisory": manifest.security_advisory,
+                            "skill": skill_result
+                        })
+                    );
+                } else if upgrade_required {
+                    println!(
+                        "Upgrade REQUIRED: {} -> {} (min supported {}). Run: {}",
+                        current_ver,
+                        manifest.latest_version,
+                        manifest.min_supported_version,
+                        upg_cmd
+                    );
+                } else if update_available {
+                    println!(
+                        "Update available: {} -> {} (channel: {}). Run: {}",
+                        current_ver,
+                        target_ver,
+                        channel.as_str(),
+                        upg_cmd
+                    );
+                } else {
+                    println!(
+                        "toolhook v{} is up to date (channel: {}).",
+                        current_ver,
+                        channel.as_str()
+                    );
+                }
+                return;
+            }
+
+            if channel != toolhook_cli::upgrade::InstallChannel::Standalone {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "upgrade_guided",
+                            "current_version": current_ver,
+                            "target_version": target_ver,
+                            "install_channel": channel.as_str(),
+                            "upgrade_command": upg_cmd,
+                            "message": "Managed externally; run the native package-manager or container upgrade command.",
+                            "skill": skill_result
+                        })
+                    );
+                } else {
+                    println!(
+                        "Detected {} install. To preserve package ownership, run:\n  {}",
+                        channel.as_str(),
+                        upg_cmd
+                    );
+                }
+                return;
+            }
+
+            let exe_path = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => emit_error(
+                    cli.json,
+                    "EXE_PATH_FAILED",
+                    e.to_string(),
+                    "toolhook doctor",
+                ),
+            };
+            match toolhook_cli::upgrade::upgrade_standalone_binary_at(
+                &exe_path,
+                &manifest_url,
+                version.as_deref(),
+                force,
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "event": if outcome.updated { "upgrade_completed" } else { "upgrade_noop" },
+                                "outcome": outcome,
+                                "skill": skill_result
+                            })
+                        );
+                    } else if outcome.updated {
+                        println!(
+                            "Upgraded {} v{} -> v{} (SHA-256 verified, atomic replace). Restart detached daemons to apply.",
+                            outcome.target_path, outcome.from_version, outcome.to_version
+                        );
+                    } else {
+                        println!("toolhook v{} is already up to date.", outcome.from_version);
+                    }
+                }
+                Err(e) => emit_error(cli.json, "UPGRADE_FAILED", e.to_string(), &upg_cmd),
             }
         }
     }

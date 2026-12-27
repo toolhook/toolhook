@@ -2833,6 +2833,7 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "futures-util",
+ "hex",
  "quinn",
  "reqwest",
  "rustls",
@@ -2840,6 +2841,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
  "toolhook-check",
@@ -2849,6 +2851,7 @@ dependencies = [
  "toolhook-mcp-bridge",
  "toolhook-wire",
  "tracing",
+ "uuid",
  "webpki-roots 0.26.11",
 ]
 
