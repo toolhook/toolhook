@@ -1,12 +1,65 @@
-#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
-const VERSION = "0.0.1";
+const VERSION = "0.1.0-alpha.1";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+
+function findNativeBinary() {
+  if (process.env.TOOLHOOK_BIN && fs.existsSync(process.env.TOOLHOOK_BIN)) {
+    return process.env.TOOLHOOK_BIN;
+  }
+
+  const platformPkgMap = {
+    "darwin-arm64": "@toolhook/cli-darwin-arm64",
+    "darwin-x64": "@toolhook/cli-darwin-x64",
+    "linux-x64": "@toolhook/cli-linux-x64-musl",
+    "linux-arm64": "@toolhook/cli-linux-arm64-musl",
+    "win32-x64": "@toolhook/cli-win32-x64",
+  };
+  const key = `${process.platform}-${process.arch}`;
+  const pkgName = platformPkgMap[key];
+  if (pkgName) {
+    try {
+      const resolved = require.resolve(`${pkgName}/bin/toolhook${process.platform === "win32" ? ".exe" : ""}`);
+      if (fs.existsSync(resolved)) return resolved;
+    } catch {
+      // Optional native package not installed yet
+    }
+  }
+
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const localCandidates = [
+    path.join(repoRoot, "target", "release", `toolhook${ext}`),
+    path.join(repoRoot, "target", "debug", `toolhook${ext}`),
+  ];
+  for (const candidate of localCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const nativeBin = findNativeBinary();
 const args = process.argv.slice(2);
+
+if (nativeBin) {
+  const result = spawnSync(nativeBin, args, {
+    stdio: "inherit",
+    env: process.env,
+  });
+  process.exit(result.status ?? 1);
+}
+
+// Fallback zero-dependency JS diagnostic runner (preserves v0.0.1 compatibility)
 const cmd = args[0];
 
 function printHelp() {
   console.log(`
-ToolHook CLI (v${VERSION}) — https://toolhook.dev
+ToolHook CLI (v${VERSION} JS fallback) — https://toolhook.dev
 Zero-port private tunnel, zero-config OAuth 2.1, and open-source local guardrails for AI Agent tools.
 
 Usage:
@@ -42,7 +95,6 @@ async function runCheck(rawUrl) {
   let hasWarnings = false;
   console.log(`\nChecking Remote MCP endpoint: ${target.href}\n`);
 
-  // 1. Protocol check
   if (target.protocol === "https:") {
     console.log("  [OK]   HTTPS enabled");
   } else {
@@ -50,18 +102,26 @@ async function runCheck(rawUrl) {
     hasWarnings = true;
   }
 
-  // 2. Endpoint reachability
   try {
     const res = await fetchWithTimeout(target.href, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "toolhook-check", version: VERSION } } }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "toolhook-check", version: VERSION },
+        },
+      }),
     });
     const wwwAuth = res.headers.get("www-authenticate");
     if (res.status === 401) {
-      console.log(`  [OK]   Endpoint reachable (HTTP 401 auth challenge)${wwwAuth ? ` — WWW-Authenticate present` : ""}`);
+      console.log(`  [OK]   Endpoint reachable (HTTP 401 auth challenge)${wwwAuth ? " — WWW-Authenticate present" : ""}`);
     } else if (res.ok) {
-      console.log(`  [WARN] Endpoint responded HTTP ${res.status} without authentication (ensure this is intentional)`);
+      console.log(`  [WARN] Endpoint responded HTTP ${res.status} without authentication`);
       hasWarnings = true;
     } else {
       console.log(`  [INFO] Endpoint responded HTTP ${res.status}`);
@@ -71,7 +131,6 @@ async function runCheck(rawUrl) {
     process.exit(1);
   }
 
-  // 3. CORS preflight (OPTIONS)
   try {
     const optRes = await fetchWithTimeout(target.href, {
       method: "OPTIONS",
@@ -82,10 +141,17 @@ async function runCheck(rawUrl) {
       },
     });
     const allowOrigin = optRes.headers.get("access-control-allow-origin");
+    const exposeHeaders = optRes.headers.get("access-control-expose-headers") || "";
     if (allowOrigin) {
       console.log(`  [OK]   CORS preflight allowed (Access-Control-Allow-Origin: ${allowOrigin})`);
     } else {
       console.log(`  [WARN] CORS preflight missing Access-Control-Allow-Origin (HTTP ${optRes.status})`);
+      hasWarnings = true;
+    }
+    if (exposeHeaders.toLowerCase().includes("www-authenticate")) {
+      console.log("  [OK]   CORS exposes WWW-Authenticate header");
+    } else {
+      console.log("  [WARN] CORS missing Access-Control-Expose-Headers: WWW-Authenticate, Mcp-Session-Id");
       hasWarnings = true;
     }
   } catch (err) {
@@ -93,7 +159,6 @@ async function runCheck(rawUrl) {
     hasWarnings = true;
   }
 
-  // 4. RFC 9728 Protected Resource Metadata
   let authServerOrigin = target.origin;
   const rfc9728Url = new URL("/.well-known/oauth-protected-resource", target.origin);
   try {
@@ -105,7 +170,7 @@ async function runCheck(rawUrl) {
         authServerOrigin = servers[0];
         console.log(`  [OK]   RFC 9728 metadata found -> authorization_servers: ${servers.join(", ")}`);
       } else {
-        console.log(`  [WARN] RFC 9728 reachable (HTTP 200) but missing authorization_servers field`);
+        console.log("  [WARN] RFC 9728 reachable but missing authorization_servers field");
         hasWarnings = true;
       }
     } else {
@@ -117,11 +182,9 @@ async function runCheck(rawUrl) {
     hasWarnings = true;
   }
 
-  // 5. RFC 8414 Authorization Server Metadata & RFC 7591 DCR
-  let rfc8414Url;
   try {
     const parsedAuth = new URL(authServerOrigin);
-    rfc8414Url = new URL("/.well-known/oauth-authorization-server", parsedAuth.origin);
+    const rfc8414Url = new URL("/.well-known/oauth-authorization-server", parsedAuth.origin);
     const res = await fetchWithTimeout(rfc8414Url.href);
     if (res.ok) {
       const data = await res.json().catch(() => null);
@@ -156,12 +219,10 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   printHelp();
   process.exit(0);
 }
-
 if (cmd === "--version" || cmd === "-v") {
   console.log(VERSION);
   process.exit(0);
 }
-
 if (cmd === "check") {
   if (!args[1]) {
     console.error("Usage: npx toolhook check <remote-mcp-url>");

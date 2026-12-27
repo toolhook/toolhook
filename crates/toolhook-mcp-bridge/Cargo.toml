@@ -1,0 +1,18 @@
+[package]
+name = "toolhook-mcp-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Upstream adapters for ToolHook Local Edge: cleanroom stdio MCP supervisor, OpenAPI Origin-pinned anti-SSRF guard, and read-only SQL adapter."
+
+[dependencies]
+toolhook-wire = { path = "../toolhook-wire" }
+toolhook-guardrails = { path = "../toolhook-guardrails" }
+toolhook-i18n = { path = "../toolhook-i18n" }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+reqwest = { workspace = true }

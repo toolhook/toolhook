@@ -1,0 +1,21 @@
+[package]
+name = "toolhook-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Zero-RCE binary frame protocol, IdentityEnvelope, signed envelopes, EdgeGuardrailOverlay merge algebra, and HitlCondition predicates."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+ciborium = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+thiserror = { workspace = true }
+glob = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
