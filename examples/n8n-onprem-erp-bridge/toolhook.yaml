@@ -1,0 +1,27 @@
+version: 1
+region: eu-central
+tunnel_id: n8n-onprem-erp
+
+upstream:
+  # Origin-pinned OpenAPI 3.0/3.1 bridge with zero HTTP redirects (anti-SSRF).
+  openapi: http://127.0.0.1:8080/openapi.json
+  isolate: true
+  env_allow: []
+
+guardrails:
+  read_only: true
+  mask_columns:
+    - password
+    - secret
+    - api_token
+    - tax_id
+    - email
+  max_rows: 100
+  timeout_ms: 5000
+  rate_limit_rpm: 45
+  max_inflight: 3
+  sql_commenter: false
+  require_approval_tools:
+    - post_invoice
+    - update_inventory
+  auto_freeze_on_anomaly: true

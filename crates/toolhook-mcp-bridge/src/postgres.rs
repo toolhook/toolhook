@@ -65,7 +65,7 @@ fn sanitize_comment_token(raw: &str) -> String {
         .collect()
 }
 
-fn build_sql_commenter(invoke: &ToolInvokePayload) -> String {
+pub(crate) fn build_sql_commenter(invoke: &ToolInvokePayload) -> String {
     let trace = sanitize_comment_token(&invoke.identity.trace_id);
     let actor = format!("{:?}", invoke.identity.actor_class);
     let platform = sanitize_comment_token(&invoke.identity.agent_principal.platform);

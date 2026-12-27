@@ -1,0 +1,27 @@
+version: 1
+region: auto
+tunnel_id: ecommerce-refund-guard
+
+upstream:
+  # Compatible with PostgreSQL, MySQL 8, or OpenAPI 3.0/3.1 specs.
+  dsn: postgres://readonly:change_me@127.0.0.1:5432/storefront
+  isolate: true
+
+guardrails:
+  read_only: true
+  mask_columns:
+    - email
+    - phone
+    - card_last4
+    - api_token
+  allowed_tables:
+    - orders
+    - shipments
+  max_rows: 100
+  timeout_ms: 5000
+  rate_limit_rpm: 60
+  max_inflight: 3
+  sql_commenter: true
+  require_approval_tools:
+    - refund_order
+  auto_freeze_on_anomaly: true

@@ -658,6 +658,60 @@ impl CircuitBreaker {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sliding-Window Bulk Exfiltration Detector (SEC-05, v0.2)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExfilCheckOutcome {
+    Ok,
+    Alert { rows_60s: u32, pii_60s: u32 },
+    AutoFreeze { rows_60s: u32, pii_60s: u32 },
+}
+
+#[derive(Debug, Clone)]
+pub struct SlidingWindowExfilDetector {
+    max_rows_60s: u32,
+    max_pii_60s: u32,
+    auto_freeze: bool,
+    events: Arc<Mutex<VecDeque<(Instant, u32, u32)>>>,
+}
+
+impl SlidingWindowExfilDetector {
+    pub fn new(max_rows_60s: u32, max_pii_60s: u32, auto_freeze: bool) -> Self {
+        Self {
+            max_rows_60s,
+            max_pii_60s,
+            auto_freeze,
+            events: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    pub fn record(&self, rows: u32, pii_masked: u32, now: Instant) -> ExfilCheckOutcome {
+        let mut q = self.events.lock().unwrap();
+        let cutoff = Duration::from_secs(60);
+        while let Some((ts, _, _)) = q.front() {
+            if now.duration_since(*ts) > cutoff {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        q.push_back((now, rows, pii_masked));
+        let rows_60s: u32 = q.iter().map(|e| e.1).fold(0u32, u32::saturating_add);
+        let pii_60s: u32 = q.iter().map(|e| e.2).fold(0u32, u32::saturating_add);
+        if rows_60s > self.max_rows_60s || pii_60s > self.max_pii_60s {
+            if self.auto_freeze {
+                ExfilCheckOutcome::AutoFreeze { rows_60s, pii_60s }
+            } else {
+                ExfilCheckOutcome::Alert { rows_60s, pii_60s }
+            }
+        } else {
+            ExfilCheckOutcome::Ok
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,5 +887,24 @@ mod tests {
             breaker.check_allow(Locale::En),
             Err(GuardrailError::LoopBreakerOpen(_))
         ));
+    }
+
+    #[test]
+    fn sliding_window_exfil_detector_alerts_and_autofreezes() {
+        let det = SlidingWindowExfilDetector::new(100, 10, true);
+        let t0 = Instant::now();
+        assert_eq!(det.record(40, 3, t0), ExfilCheckOutcome::Ok);
+        assert_eq!(
+            det.record(70, 4, t0 + Duration::from_secs(10)),
+            ExfilCheckOutcome::AutoFreeze {
+                rows_60s: 110,
+                pii_60s: 7
+            }
+        );
+        // After 61 seconds window rolls forward cleanly
+        assert_eq!(
+            det.record(10, 1, t0 + Duration::from_secs(62)),
+            ExfilCheckOutcome::Ok
+        );
     }
 }

@@ -87,8 +87,12 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": "2025-03-26",
-            "capabilities": {},
+            "protocolVersion": "2025-11-25",
+            "capabilities": {
+                "extensions": {
+                    "io.modelcontextprotocol/skills": { "directoryRead": true }
+                }
+            },
             "clientInfo": { "name": "toolhook-check", "version": env!("CARGO_PKG_VERSION") }
         }
     });
@@ -97,6 +101,7 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
         .post(target.as_str())
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
         .json(&init_body)
         .send()
         .await
@@ -104,6 +109,12 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
         Ok(res) => {
             let status = res.status().as_u16();
             let has_www_auth = res.headers().contains_key("www-authenticate");
+            let echoed_ver = res
+                .headers()
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
             if status == 401 {
                 checks.push(CheckItem {
                     name: "reachability".into(),
@@ -112,17 +123,64 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
                         "HTTP 401 auth challenge (WWW-Authenticate present: {has_www_auth})"
                     ),
                 });
+                checks.push(CheckItem {
+                    name: "mcp_skills_extensions".into(),
+                    status: CheckStatus::Ok,
+                    detail: "Auth required before capability inspection (expected for protected endpoints)".into(),
+                });
             } else if res.status().is_success() {
                 checks.push(CheckItem {
                     name: "reachability".into(),
                     status: CheckStatus::Warn,
-                    detail: format!("HTTP {status} without authentication"),
+                    detail: format!(
+                        "HTTP {status} without authentication{}",
+                        if echoed_ver.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (MCP-Protocol-Version: {echoed_ver})")
+                        }
+                    ),
+                });
+                let body_text = res.text().await.unwrap_or_default();
+                let (skills_status, skills_detail) =
+                    match serde_json::from_str::<serde_json::Value>(&body_text) {
+                        Ok(val) => {
+                            let has_skills = val
+                            .pointer(
+                                "/result/capabilities/extensions/io.modelcontextprotocol~1skills",
+                            )
+                            .is_some();
+                            if has_skills {
+                                (
+                                    CheckStatus::Ok,
+                                    "Advertises SEP-2640 io.modelcontextprotocol/skills extension"
+                                        .into(),
+                                )
+                            } else {
+                                (
+                                CheckStatus::Info,
+                                "Standard tools capability (no SEP-2640 skills extension declared)"
+                                    .into(),
+                            )
+                            }
+                        }
+                        Err(_) => (CheckStatus::Info, "Non-JSON initialize body".into()),
+                    };
+                checks.push(CheckItem {
+                    name: "mcp_skills_extensions".into(),
+                    status: skills_status,
+                    detail: skills_detail,
                 });
             } else {
                 checks.push(CheckItem {
                     name: "reachability".into(),
                     status: CheckStatus::Info,
                     detail: format!("HTTP {status}"),
+                });
+                checks.push(CheckItem {
+                    name: "mcp_skills_extensions".into(),
+                    status: CheckStatus::Info,
+                    detail: "Could not inspect capabilities".into(),
                 });
             }
         }
@@ -301,14 +359,120 @@ fn finalize(target_url: String, checks: Vec<CheckItem>) -> CheckReport {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedScorecardResponse {
+    pub report_id: String,
+    pub share_url: String,
+    #[serde(default)]
+    pub og_image_url: Option<String>,
+}
+
+/// Publish a sanitized diagnostic scorecard containing only the target origin
+/// (never uploading URL paths, query strings, or embedded credentials).
+pub async fn share_check_report(
+    report: &CheckReport,
+    share_base_url: &str,
+    referred_by_code: Option<&str>,
+) -> Result<SharedScorecardResponse, String> {
+    let parsed = Url::parse(&report.target_url).map_err(|e| format!("invalid target URL: {e}"))?;
+    let target_origin = parsed.origin().ascii_serialization();
+    if target_origin == "null" {
+        return Err("target URL must have an http/https origin".into());
+    }
+
+    let endpoint = format!("{}/api/reports", share_base_url.trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "target_origin": target_origin,
+        "passed": report.passed,
+        "score": report.score,
+        "checks": report.checks,
+        "referred_by_code": referred_by_code,
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let res = client
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("failed to publish scorecard: {e}"))?;
+    if !res.status().is_success() {
+        let status = res.status();
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("scorecard API returned HTTP {status}: {body}"));
+    }
+    res.json::<SharedScorecardResponse>()
+        .await
+        .map_err(|e| format!("invalid scorecard response: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[tokio::test]
     async fn invalid_url_returns_fail_report() {
         let report = run_mcp_check("not-a-url").await;
         assert!(!report.passed);
         assert_eq!(report.score, 0);
+    }
+
+    #[tokio::test]
+    async fn share_check_report_strips_path_and_query_secrets_and_posts_scorecard() {
+        let captured = Arc::new(Mutex::new(None::<serde_json::Value>));
+        let cap_clone = captured.clone();
+        let app = axum::Router::new().route(
+            "/api/reports",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let cap = cap_clone.clone();
+                async move {
+                    *cap.lock().unwrap() = Some(body);
+                    (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(serde_json::json!({
+                            "report_id": "abc123def456",
+                            "share_url": "https://tunnelmcp.dev/r/abc123def456",
+                            "og_image_url": "https://tunnelmcp.dev/r/abc123def456/og.svg"
+                        })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let report = CheckReport {
+            target_url: "https://user:secret@mcp.example.com:8443/private/path?token=xyz".into(),
+            passed: true,
+            score: 100,
+            checks: vec![CheckItem {
+                name: "https".into(),
+                status: CheckStatus::Ok,
+                detail: "HTTPS enabled".into(),
+            }],
+        };
+
+        let resp = share_check_report(&report, &format!("http://{addr}"), Some("creator42"))
+            .await
+            .unwrap();
+        assert_eq!(resp.report_id, "abc123def456");
+        assert_eq!(
+            resp.og_image_url.as_deref(),
+            Some("https://tunnelmcp.dev/r/abc123def456/og.svg")
+        );
+
+        let sent = captured.lock().unwrap().clone().unwrap();
+        assert_eq!(sent["target_origin"], "https://mcp.example.com:8443");
+        assert_eq!(sent["referred_by_code"], "creator42");
+        let raw = sent.to_string();
+        assert!(!raw.contains("secret"));
+        assert!(!raw.contains("xyz"));
+        assert!(!raw.contains("/private/path"));
     }
 }

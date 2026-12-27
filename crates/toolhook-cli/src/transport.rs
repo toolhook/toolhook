@@ -325,3 +325,111 @@ pub async fn connect_dual_stack(
         }
     }
 }
+
+/// Order relays for `preferred_region`:
+/// - `None` or `"auto"`: concurrently probes TCP RTT (600ms timeout) and sorts fastest-first.
+/// - Explicit region (e.g. `"us-east"`, `"us-west"`, `"eu-central"`): matching region first
+///   (by priority), followed by remaining regions as automatic failover standbys.
+pub async fn order_relays_for_region(
+    relays: &[RelayEndpoint],
+    preferred_region: Option<&str>,
+) -> Vec<RelayEndpoint> {
+    if relays.is_empty() {
+        return Vec::new();
+    }
+    let pref = preferred_region
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    if let Some(region) = pref.as_deref().filter(|r| *r != "auto") {
+        let mut primary: Vec<RelayEndpoint> = relays
+            .iter()
+            .filter(|r| r.region.eq_ignore_ascii_case(region))
+            .cloned()
+            .collect();
+        let mut standby: Vec<RelayEndpoint> = relays
+            .iter()
+            .filter(|r| !r.region.eq_ignore_ascii_case(region))
+            .cloned()
+            .collect();
+        primary.sort_by_key(|r| r.priority);
+        standby.sort_by_key(|r| r.priority);
+        primary.extend(standby);
+        return primary;
+    }
+
+    let mut handles = Vec::with_capacity(relays.len());
+    for relay in relays.iter().cloned() {
+        handles.push(tokio::spawn(async move {
+            let started = Instant::now();
+            let host_port = relay
+                .quic
+                .clone()
+                .or_else(|| {
+                    relay
+                        .wss
+                        .strip_prefix("wss://")
+                        .or_else(|| relay.wss.strip_prefix("ws://"))
+                        .and_then(|s| s.split('/').next().map(str::to_owned))
+                })
+                .unwrap_or_default();
+            let ok = timeout(
+                Duration::from_millis(600),
+                tokio::net::TcpStream::connect(&host_port),
+            )
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false);
+            let rtt = if ok {
+                started.elapsed()
+            } else {
+                Duration::from_secs(60)
+            };
+            (rtt, relay.priority, relay)
+        }));
+    }
+    let mut results = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            results.push(item);
+        }
+    }
+    results.sort_by_key(|(rtt, prio, _)| (*rtt, *prio));
+    results.into_iter().map(|(_, _, r)| r).collect()
+}
+
+/// Connect through ordered multi-region relays, automatically failing over to the next
+/// healthy Data Plane endpoint if the primary relay is unreachable (`HA-04`, `<10s` SLA).
+pub async fn connect_ordered_relays(
+    relays: &[RelayEndpoint],
+    preferred_region: Option<&str>,
+    ticket: &str,
+    insecure_skip_tls_verify: bool,
+) -> Result<(RelayEndpoint, FrameTunnelConn), String> {
+    let ordered = order_relays_for_region(relays, preferred_region).await;
+    if ordered.is_empty() {
+        return Err("no relay endpoints configured".into());
+    }
+    let mut last_err = String::new();
+    for relay in ordered {
+        let sni = relay
+            .quic
+            .as_deref()
+            .and_then(|hp| hp.split(':').next())
+            .unwrap_or("dp1.us-east.toolhook.dev");
+        match connect_dual_stack(
+            relay.quic.as_deref(),
+            sni,
+            &relay.wss,
+            ticket,
+            insecure_skip_tls_verify,
+        )
+        .await
+        {
+            Ok(conn) => return Ok((relay, conn)),
+            Err(e) => last_err = format!("{} ({}): {e}", relay.id, relay.region),
+        }
+    }
+    Err(format!("all relays failed; last error: {last_err}"))
+}

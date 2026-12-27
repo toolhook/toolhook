@@ -28,6 +28,7 @@ webpki-roots = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 chrono = { workspace = true }
 ed25519-dalek = { workspace = true }
 base64 = { workspace = true }

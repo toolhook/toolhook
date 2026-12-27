@@ -1,0 +1,28 @@
+version: 1
+region: us-east
+tunnel_id: dental-clinic-prod
+custom_domain: mcp.acmedental.example
+
+upstream:
+  # Replace with your read-only local PostgreSQL, MySQL, or SQLite DSN.
+  dsn: postgres://readonly:change_me@127.0.0.1:5432/clinic
+  isolate: true
+
+guardrails:
+  read_only: true
+  mask_columns:
+    - ssn
+    - phone
+    - email
+    - insurance_id
+  allowed_tables:
+    - patients
+    - appointments
+  max_rows: 50
+  timeout_ms: 4000
+  rate_limit_rpm: 30
+  max_inflight: 3
+  sql_commenter: true
+  require_approval_tools:
+    - cancel_appointment
+  auto_freeze_on_anomaly: true

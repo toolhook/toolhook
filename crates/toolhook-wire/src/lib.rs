@@ -590,6 +590,12 @@ pub struct SecurityEventPayload {
     pub event_kind: String,
     pub error_code: String,
     pub redacted_detail: Option<String>,
+    #[serde(default)]
+    pub rows_60s: u32,
+    #[serde(default)]
+    pub pii_60s: u32,
+    #[serde(default)]
+    pub auto_freeze: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -901,6 +907,14 @@ pub struct TunnelRouteEntry {
     pub require_auth: bool,
     #[serde(default)]
     pub require_approval_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_cidrs: Vec<String>,
+    #[serde(default)]
+    pub write_window_utc_hours: Option<(u8, u8)>,
+    #[serde(default)]
+    pub auto_freeze_on_security_event: bool,
+    #[serde(default)]
+    pub custom_domains: Vec<String>,
     pub scoped_token_hashes: Vec<String>,
     pub hitl_conditions: BTreeMap<String, HitlCondition>,
     pub signed_overlay: Option<SignedEnvelope<EdgeGuardrailOverlay>>,

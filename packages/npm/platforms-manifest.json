@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "zero_postinstall": true,
   "platforms": [
     { "package": "@toolhook/cli-darwin-arm64", "os": "darwin", "cpu": "arm64", "rust_target": "aarch64-apple-darwin", "bin": "toolhook" },

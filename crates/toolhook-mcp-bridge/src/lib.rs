@@ -3,13 +3,21 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod demo;
+pub mod mysql;
+pub mod openapi;
 pub mod postgres;
 pub mod skills;
 pub mod sqlite;
+pub mod stdio;
 
+pub use demo::{DemoPreset, DemoPresetAdapter};
+pub use mysql::MySqlReadOnlyAdapter;
+pub use openapi::OpenApiAdapter;
 pub use postgres::PostgresReadOnlyAdapter;
 pub use skills::{LocalSkillsVault, WithSkillsAdapter};
 pub use sqlite::SqliteReadOnlyAdapter;
+pub use stdio::StdioMcpAdapter;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

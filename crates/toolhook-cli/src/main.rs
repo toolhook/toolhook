@@ -1,5 +1,3 @@
-pub mod transport;
-
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -11,12 +9,15 @@ use clap::{Parser, Subcommand};
 use ed25519_dalek::VerifyingKey;
 use serde::Serialize;
 use tokio::net::TcpListener;
-use toolhook_check::run_mcp_check;
+use toolhook_check::{run_mcp_check, share_check_report};
+use toolhook_cli::config::ToolhookYamlConfig;
+use toolhook_cli::transport::{connect_dual_stack, FrameTunnelConn, TransportKind};
 use toolhook_guardrails::SqlDialectKind;
 use toolhook_i18n::{tr, Locale, MsgKey};
 use toolhook_inspector::{build_router, CallRecord, InspectorState};
 use toolhook_mcp_bridge::{
-    LocalSkillsVault, PostgresReadOnlyAdapter, ReadOnlySqlPreviewAdapter, SqliteReadOnlyAdapter,
+    DemoPreset, DemoPresetAdapter, LocalSkillsVault, MySqlReadOnlyAdapter, OpenApiAdapter,
+    PostgresReadOnlyAdapter, ReadOnlySqlPreviewAdapter, SqliteReadOnlyAdapter, StdioMcpAdapter,
     UpstreamAdapter, WithSkillsAdapter,
 };
 use toolhook_wire::{
@@ -24,8 +25,6 @@ use toolhook_wire::{
     GuardrailTelemetry, LocalGuardrailConfig, McpExtensionResultPayload, McpExtensionRpcPayload,
     RegisterManifestPayload, SnapshotAckPayload, ToolInvokePayload, ToolResultPayload,
 };
-
-use crate::transport::{connect_dual_stack, FrameTunnelConn, TransportKind};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -47,7 +46,38 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Diagnose a remote MCP URL for HTTPS, CORS, RFC 9728, RFC 8414, PKCE S256 & DCR
-    Check { url: String },
+    Check {
+        url: String,
+        /// Publish a sanitized, noindex diagnostic scorecard URL on tunnelmcp.dev
+        #[arg(long)]
+        share: bool,
+        /// Override scorecard API origin (defaults to TOOLHOOK_CHECK_SHARE_API or https://tunnelmcp.dev)
+        #[arg(long)]
+        share_api: Option<String>,
+        /// Optional partner/creator attribution code (?via=) attached to scorecard CTA
+        #[arg(long, name = "ref")]
+        ref_code: Option<String>,
+    },
+    /// Launch a zero-setup synthetic demo sandbox (seeded SQLite + PII masking + HITL brake + :4040 Inspector)
+    Demo {
+        #[arg(long, default_value = "dental-clinic")]
+        preset: String,
+        #[arg(long, default_value_t = 4040)]
+        inspector_port: u16,
+        /// Run the 3 showcase probes, print verification summary, and exit immediately
+        #[arg(long)]
+        once: bool,
+        #[arg(long)]
+        relay_quic: Option<String>,
+        #[arg(long)]
+        relay_ws: Option<String>,
+        #[arg(long)]
+        insecure_skip_tls_verify: bool,
+        #[arg(long)]
+        ticket: Option<String>,
+        #[arg(long)]
+        tunnel_id: Option<String>,
+    },
     /// Check local clock, inspector port availability, and config readiness
     Doctor,
     /// Connect a private database over an outbound encrypted Zero-RCE tunnel
@@ -65,6 +95,8 @@ enum Commands {
         /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
+        #[arg(long, default_value = "auto")]
+        region: String,
         #[arg(long)]
         relay_quic: Option<String>,
         #[arg(long)]
@@ -84,10 +116,18 @@ enum Commands {
         mcp: Option<String>,
         #[arg(long)]
         openapi: Option<String>,
+        /// Strip ambient host secrets (AWS_*, SSH_AUTH_SOCK, GITHUB_TOKEN) from stdio MCP child
+        #[arg(long, default_value_t = true)]
+        isolate: bool,
+        /// Comma-separated env var names allowed through cleanroom isolation
+        #[arg(long)]
+        env_allow: Option<String>,
         #[arg(long)]
         skills: Option<PathBuf>,
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
+        #[arg(long, default_value = "auto")]
+        region: String,
         #[arg(long)]
         relay_ws: Option<String>,
         #[arg(long)]
@@ -99,6 +139,8 @@ enum Commands {
     },
     /// Run Local Edge from toolhook.yaml or enroll into an Agency Workspace
     Up {
+        #[arg(long, default_value = "toolhook.yaml")]
+        config: PathBuf,
         #[arg(long)]
         enroll: Option<String>,
         #[arg(long)]
@@ -111,6 +153,8 @@ enum Commands {
         skills: Option<PathBuf>,
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
+        #[arg(long, default_value = "auto")]
+        region: String,
         #[arg(long)]
         relay_ws: Option<String>,
         #[arg(long)]
@@ -141,6 +185,14 @@ fn emit_error(json_mode: bool, code: &str, message: String, fix_command: &str) -
         eprintln!("[ERROR {code}] {message}\nSuggested fix: {fix_command}");
     }
     std::process::exit(1);
+}
+
+fn default_ws_for_region(region: &str) -> String {
+    match region.trim().to_ascii_lowercase().as_str() {
+        "us-west" => "wss://dp1.us-west.toolhook.dev/v1/tunnel".into(),
+        "eu-central" => "wss://dp1.eu-central.toolhook.dev/v1/tunnel".into(),
+        _ => "wss://dp1.us-east.toolhook.dev/v1/tunnel".into(),
+    }
 }
 
 fn parse_csv(raw: Option<String>) -> Vec<String> {
@@ -458,10 +510,34 @@ async fn main() {
     let locale = Locale::from_cli_or_env(cli.lang.as_deref());
 
     match cli.command {
-        Commands::Check { url } => {
+        Commands::Check {
+            url,
+            share,
+            share_api,
+            ref_code,
+        } => {
             let report = run_mcp_check(&url).await;
+            let shared = if share {
+                let base = share_api
+                    .or_else(|| std::env::var("TOOLHOOK_CHECK_SHARE_API").ok())
+                    .unwrap_or_else(|| "https://tunnelmcp.dev".into());
+                match share_check_report(&report, &base, ref_code.as_deref()).await {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        emit_error(cli.json, "SHARE_FAILED", err, "toolhook check <url>");
+                    }
+                }
+            } else {
+                None
+            };
             if cli.json {
-                println!("{}", serde_json::to_string(&report).unwrap());
+                let mut val = serde_json::to_value(&report).unwrap();
+                if let Some(s) = &shared {
+                    val["share_url"] = serde_json::json!(s.share_url);
+                    val["report_id"] = serde_json::json!(s.report_id);
+                    val["og_image_url"] = serde_json::json!(s.og_image_url);
+                }
+                println!("{val}");
             } else {
                 println!("\nChecking Remote MCP endpoint: {}\n", report.target_url);
                 for item in &report.checks {
@@ -473,10 +549,150 @@ async fn main() {
                     };
                     println!("  [{tag:4}] {}: {}", item.name, item.detail);
                 }
-                println!("\nScore: {}/100\n", report.score);
+                println!("\nScore: {}/100", report.score);
+                if let Some(s) = &shared {
+                    println!("Shareable scorecard: {}", s.share_url);
+                    if let Some(og) = &s.og_image_url {
+                        println!("OG preview image:    {og}");
+                    }
+                }
+                println!();
             }
             if !report.passed {
                 std::process::exit(1);
+            }
+        }
+        Commands::Demo {
+            preset,
+            inspector_port,
+            once,
+            relay_quic,
+            relay_ws,
+            insecure_skip_tls_verify,
+            ticket,
+            tunnel_id,
+        } => {
+            let parsed_preset = match DemoPreset::parse(&preset) {
+                Ok(p) => p,
+                Err(e) => emit_error(
+                    cli.json,
+                    e.code(),
+                    e.to_string(),
+                    "toolhook demo --preset dental-clinic",
+                ),
+            };
+            let adapter = match DemoPresetAdapter::new(parsed_preset, locale) {
+                Ok(a) => Arc::new(a),
+                Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+            };
+            let cfg = LocalGuardrailConfig::default();
+            let traces = adapter.run_showcase_probes(&cfg, locale).await;
+            let inspector = InspectorState::new();
+            let mut pii_fields_masked = 0u32;
+            let mut sql_write_blocked = false;
+            let mut hitl_brake_verified = false;
+            for trc in &traces {
+                pii_fields_masked += trc.telemetry.pii_masked_count;
+                if trc.telemetry.blocked_readonly {
+                    sql_write_blocked = true;
+                }
+                if trc.error_code.as_deref() == Some("HITL_APPROVAL_REQUIRED") {
+                    hitl_brake_verified = true;
+                }
+                inspector.record(CallRecord {
+                    id: 0,
+                    trace_id: trc.trace_id.clone(),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    tool_name: trc.tool_name.clone(),
+                    actor_class: "agent_delegated".into(),
+                    ok: trc.ok,
+                    raw_preview: trc.raw_result.clone(),
+                    scrubbed_preview: trc.scrubbed_result.clone(),
+                    pii_masked_count: trc.telemetry.pii_masked_count,
+                    latency_ms: trc.telemetry.latency_ms,
+                    args_json: trc.args_json.clone(),
+                });
+            }
+
+            if once {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "demo_verified",
+                            "preset": parsed_preset.slug(),
+                            "probes_executed": traces.len(),
+                            "pii_fields_masked": pii_fields_masked,
+                            "sql_write_blocked": sql_write_blocked,
+                            "hitl_brake_verified": hitl_brake_verified,
+                            "inspector_url": format!("http://127.0.0.1:{inspector_port}")
+                        })
+                    );
+                } else {
+                    println!("Demo sandbox '{}' verified:", parsed_preset.slug());
+                    println!("  probes_executed:     {}", traces.len());
+                    println!("  pii_fields_masked:   {pii_fields_masked}");
+                    println!("  sql_write_blocked:   {sql_write_blocked}");
+                    println!("  hitl_brake_verified: {hitl_brake_verified}");
+                }
+                return;
+            }
+
+            let insp_clone = inspector.clone();
+            let bind = format!("127.0.0.1:{inspector_port}");
+            tokio::spawn(async move {
+                if let Ok(listener) = TcpListener::bind(&bind).await {
+                    let _ = axum::serve(listener, build_router(insp_clone)).await;
+                }
+            });
+
+            if let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) {
+                let ws_url =
+                    relay_ws.unwrap_or_else(|| "wss://dp1.us-east.toolhook.dev/v1/tunnel".into());
+                let tid = tunnel_id.unwrap_or_else(|| format!("demo-{}", parsed_preset.slug()));
+                let quic_sni = relay_quic
+                    .as_deref()
+                    .and_then(|hp| hp.split(':').next())
+                    .unwrap_or("dp1.us-east.toolhook.dev");
+                let conn = match connect_dual_stack(
+                    relay_quic.as_deref(),
+                    quic_sni,
+                    &ws_url,
+                    &ticket_val,
+                    insecure_skip_tls_verify,
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+                };
+                if let Err(err) = run_frame_tunnel_session(
+                    conn, &tid, cfg, None, adapter, inspector, locale, cli.json,
+                )
+                .await
+                {
+                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                }
+            } else {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "demo_ready",
+                            "preset": parsed_preset.slug(),
+                            "inspector": format!("http://127.0.0.1:{inspector_port}"),
+                            "pii_fields_masked": pii_fields_masked,
+                            "sql_write_blocked": sql_write_blocked,
+                            "hitl_brake_verified": hitl_brake_verified
+                        })
+                    );
+                } else {
+                    println!(
+                        "Demo sandbox '{}' live at http://127.0.0.1:{inspector_port} (press Ctrl+C to exit)",
+                        parsed_preset.slug()
+                    );
+                }
+                let _ = tokio::signal::ctrl_c().await;
             }
         }
         Commands::Doctor => {
@@ -515,6 +731,7 @@ async fn main() {
             tables,
             skills,
             auto_guardrail_skill,
+            region,
             relay_quic,
             relay_ws,
             insecure_skip_tls_verify,
@@ -530,8 +747,7 @@ async fn main() {
                     "toolhook login",
                 );
             };
-            let ws_url =
-                relay_ws.unwrap_or_else(|| "wss://dp1.us-east.toolhook.dev/v1/tunnel".into());
+            let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
             let tid = tunnel_id.unwrap_or_else(|| "dev-local".into());
             let mut cfg = LocalGuardrailConfig {
                 read_only,
@@ -558,6 +774,20 @@ async fn main() {
                 let lower = dsn.to_ascii_lowercase();
                 if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
                     match PostgresReadOnlyAdapter::connect(
+                        &dsn,
+                        cfg.max_inflight as usize,
+                        cfg.rate_limit_rpm,
+                        locale,
+                    )
+                    .await
+                    {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => {
+                            emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor");
+                        }
+                    }
+                } else if lower.starts_with("mysql://") {
+                    match MySqlReadOnlyAdapter::connect(
                         &dsn,
                         cfg.max_inflight as usize,
                         cfg.rate_limit_rpm,
@@ -641,7 +871,19 @@ async fn main() {
                 emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
             }
         }
-        Commands::Expose { mcp, openapi, .. } => {
+        Commands::Expose {
+            mcp,
+            openapi,
+            isolate,
+            env_allow,
+            skills,
+            auto_guardrail_skill,
+            region,
+            relay_ws,
+            ticket,
+            tunnel_id,
+            detach: _,
+        } => {
             if mcp.is_none() && openapi.is_none() {
                 emit_error(
                     cli.json,
@@ -649,6 +891,130 @@ async fn main() {
                     "Specify --mcp \"<cmd>\" or --openapi <url>.".into(),
                     "toolhook expose --mcp \"npx @org/server\"",
                 );
+            }
+            let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) else {
+                emit_error(
+                    cli.json,
+                    "RELAY_TICKET_MISSING",
+                    tr(locale, MsgKey::CliErrorTicketMissing, &[]),
+                    "toolhook login",
+                );
+            };
+            if let Some(spec_src) = openapi {
+                let spec_val: serde_json::Value =
+                    if spec_src.starts_with("http://") || spec_src.starts_with("https://") {
+                        match reqwest::get(&spec_src).await {
+                            Ok(r) => r.json().await.unwrap_or_default(),
+                            Err(e) => {
+                                emit_error(
+                                    cli.json,
+                                    "OPENAPI_FETCH_FAILED",
+                                    e.to_string(),
+                                    "toolhook doctor",
+                                );
+                            }
+                        }
+                    } else {
+                        let raw = std::fs::read_to_string(&spec_src).unwrap_or_default();
+                        serde_json::from_str(&raw).unwrap_or_default()
+                    };
+                let base_url = spec_val
+                    .pointer("/servers/0/url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http://127.0.0.1:8000");
+                let base_adapter: Arc<dyn UpstreamAdapter> =
+                    match OpenApiAdapter::from_spec(base_url, &spec_val) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                let cfg = LocalGuardrailConfig::default();
+                let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
+                {
+                    let vault = match LocalSkillsVault::load(
+                        skills.as_deref(),
+                        &cfg,
+                        &base_adapter.manifest(),
+                        auto_guardrail_skill,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                    Arc::new(WithSkillsAdapter::new(base_adapter, vault))
+                } else {
+                    base_adapter
+                };
+                let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
+                let tid = tunnel_id.unwrap_or_else(|| "openapi-local".into());
+                let conn = match connect_dual_stack(
+                    None,
+                    "dp1.us-east.toolhook.dev",
+                    &ws_url,
+                    &ticket_val,
+                    false,
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+                };
+                let inspector = InspectorState::new();
+                if let Err(err) = run_frame_tunnel_session(
+                    conn, &tid, cfg, None, adapter, inspector, locale, cli.json,
+                )
+                .await
+                {
+                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                }
+                return;
+            }
+            if let Some(mcp_cmd) = mcp {
+                let allow_list = parse_csv(env_allow);
+                let base_adapter: Arc<dyn UpstreamAdapter> =
+                    match StdioMcpAdapter::spawn_from_command_line(&mcp_cmd, isolate, allow_list)
+                        .await
+                    {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                let cfg = LocalGuardrailConfig::default();
+                let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
+                {
+                    let vault = match LocalSkillsVault::load(
+                        skills.as_deref(),
+                        &cfg,
+                        &base_adapter.manifest(),
+                        auto_guardrail_skill,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                    Arc::new(WithSkillsAdapter::new(base_adapter, vault))
+                } else {
+                    base_adapter
+                };
+                let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(&region));
+                let tid = tunnel_id.unwrap_or_else(|| "stdio-local".into());
+                let conn = match connect_dual_stack(
+                    None,
+                    "dp1.us-east.toolhook.dev",
+                    &ws_url,
+                    &ticket_val,
+                    false,
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+                };
+                let inspector = InspectorState::new();
+                if let Err(err) = run_frame_tunnel_session(
+                    conn, &tid, cfg, None, adapter, inspector, locale, cli.json,
+                )
+                .await
+                {
+                    emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
+                }
+                return;
             }
             emit_error(
                 cli.json,
@@ -658,12 +1024,14 @@ async fn main() {
             );
         }
         Commands::Up {
+            config,
             enroll,
             cp_url,
             bootstrap_out,
             enroll_only,
             skills,
             auto_guardrail_skill,
+            region,
             relay_ws,
             ticket,
             detach: _,
@@ -829,15 +1197,134 @@ async fn main() {
                 }
                 return;
             }
-            if ticket.is_none() {
+            let yaml_cfg = match ToolhookYamlConfig::from_path(&config) {
+                Ok(c) => c,
+                Err(e) => emit_error(
+                    cli.json,
+                    "CONFIG_INVALID",
+                    e,
+                    "toolhook up --config ./examples/dental-clinic-vapi-readonly/toolhook.yaml",
+                ),
+            };
+            let Some(ticket_val) = ticket.or_else(|| std::env::var("TOOLHOOK_TICKET").ok()) else {
                 emit_error(
                     cli.json,
                     "RELAY_TICKET_MISSING",
                     tr(locale, MsgKey::CliErrorTicketMissing, &[]),
                     "toolhook login",
                 );
+            };
+            let local_cfg = yaml_cfg.guardrails.to_local_guardrail_config();
+            let base_adapter: Arc<dyn UpstreamAdapter> = if let Some(dsn) = &yaml_cfg.upstream.dsn {
+                let lower = dsn.to_ascii_lowercase();
+                if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+                    match PostgresReadOnlyAdapter::connect(
+                        dsn,
+                        local_cfg.max_inflight as usize,
+                        local_cfg.rate_limit_rpm,
+                        locale,
+                    )
+                    .await
+                    {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    }
+                } else if lower.starts_with("mysql://") {
+                    match MySqlReadOnlyAdapter::connect(
+                        dsn,
+                        local_cfg.max_inflight as usize,
+                        local_cfg.rate_limit_rpm,
+                        locale,
+                    )
+                    .await
+                    {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    }
+                } else if lower.starts_with("sqlite://")
+                    || lower.ends_with(".db")
+                    || lower.ends_with(".sqlite")
+                {
+                    let path = dsn.strip_prefix("sqlite://").unwrap_or(dsn);
+                    match SqliteReadOnlyAdapter::open_readonly(
+                        path,
+                        local_cfg.rate_limit_rpm,
+                        locale,
+                    ) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    }
+                } else {
+                    Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
+                }
+            } else if let Some(mcp_cmd) = &yaml_cfg.upstream.mcp {
+                match StdioMcpAdapter::spawn_from_command_line(
+                    mcp_cmd,
+                    yaml_cfg.upstream.isolate,
+                    yaml_cfg.upstream.env_allow.clone(),
+                )
+                .await
+                {
+                    Ok(a) => Arc::new(a),
+                    Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                }
+            } else if let Some(spec_src) = &yaml_cfg.upstream.openapi {
+                let raw = std::fs::read_to_string(spec_src).unwrap_or_default();
+                let spec_val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+                let base_url = spec_val
+                    .pointer("/servers/0/url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http://127.0.0.1:8000");
+                match OpenApiAdapter::from_spec(base_url, &spec_val) {
+                    Ok(a) => Arc::new(a),
+                    Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                }
+            } else {
+                Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
+            };
+            let chosen_skills = skills.or(yaml_cfg.skills_dir);
+            let adapter: Arc<dyn UpstreamAdapter> =
+                if chosen_skills.is_some() || auto_guardrail_skill {
+                    let vault = match LocalSkillsVault::load(
+                        chosen_skills.as_deref(),
+                        &local_cfg,
+                        &base_adapter.manifest(),
+                        auto_guardrail_skill,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
+                    };
+                    Arc::new(WithSkillsAdapter::new(base_adapter, vault))
+                } else {
+                    base_adapter
+                };
+            let eff_region = if region == "auto" {
+                yaml_cfg.region.as_str()
+            } else {
+                region.as_str()
+            };
+            let ws_url = relay_ws.unwrap_or_else(|| default_ws_for_region(eff_region));
+            let tid = yaml_cfg.tunnel_id.unwrap_or_else(|| "yaml-local".into());
+            let conn = match connect_dual_stack(
+                None,
+                "dp1.us-east.toolhook.dev",
+                &ws_url,
+                &ticket_val,
+                false,
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => emit_error(cli.json, "TUNNEL_CONNECT_FAILED", e, "toolhook doctor"),
+            };
+            let inspector = InspectorState::new();
+            if let Err(err) = run_frame_tunnel_session(
+                conn, &tid, local_cfg, None, adapter, inspector, locale, cli.json,
+            )
+            .await
+            {
+                emit_error(cli.json, "TUNNEL_FAILED", err, "toolhook doctor");
             }
-            let _ = relay_ws;
         }
         Commands::Pause { tunnel_id } => {
             if cli.json {
