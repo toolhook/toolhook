@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.85-alpine AS builder
-RUN apk add --no-cache musl-dev
+FROM rust:alpine AS builder
+RUN apk add --no-cache musl-dev build-base cmake perl
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --bin toolhook \
