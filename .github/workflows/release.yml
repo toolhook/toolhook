@@ -110,10 +110,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+      - name: Upgrade npm CLI for keyless OIDC Trusted Publishing
+        run: npm install -g npm@latest
+      - name: Stage platform and wrapper npm packages
+        run: node scripts/stage-npm-packages.mjs --dist-dir dist --out-dir npm-stage
+      - name: Publish native platform packages via OIDC Trusted Publishing
+        shell: bash
+        run: |
+          for dir in npm-stage/platforms/*; do
+            echo "Publishing ${dir}..."
+            (cd "${dir}" && npm publish --provenance --access public)
+          done
       - name: Publish wrapper package via OIDC Trusted Publishing
-        working-directory: packages/npm/toolhook
-        run: cp ../../../bin/toolhook.js bin_entry.js && npm publish --provenance --access public
+        working-directory: npm-stage/toolhook
+        run: npm publish --provenance --access public
+      - name: Publish n8n community node via OIDC Trusted Publishing
+        working-directory: packages/n8n-nodes-toolhook
+        run: npm publish --provenance --access public

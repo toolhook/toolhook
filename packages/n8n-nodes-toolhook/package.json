@@ -6,7 +6,7 @@
   "homepage": "https://toolhook.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/toolhook/toolhook.git",
+    "url": "git+https://github.com/toolhook/toolhook.git",
     "directory": "packages/n8n-nodes-toolhook"
   },
   "keywords": [

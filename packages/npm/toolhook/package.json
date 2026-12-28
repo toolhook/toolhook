@@ -1,12 +1,14 @@
 {
   "name": "toolhook",
   "version": "1.2.0",
+  "type": "module",
   "description": "Zero-port private tunnel, zero-config OAuth 2.1, SEP-2640 Skills over MCP, and Apache-2.0 local guardrails for AI Agent tools.",
   "license": "Apache-2.0",
   "homepage": "https://toolhook.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/toolhook/toolhook.git"
+    "url": "git+https://github.com/toolhook/toolhook.git",
+    "directory": "packages/npm/toolhook"
   },
   "bin": {
     "toolhook": "./bin/toolhook.js"
