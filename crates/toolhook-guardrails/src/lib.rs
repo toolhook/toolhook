@@ -410,15 +410,18 @@ impl PiiScrubber {
         Self {
             column_patterns,
             secret_prefixes,
-            re_ssn: Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap(),
-            re_card: Regex::new(r"\b(?:\d[ -]?){13,19}\b").unwrap(),
-            re_email: Regex::new(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b").unwrap(),
-            re_phone: Regex::new(r"(?:\+1[ \-.]?)?(?:\(\d{3}\)|\b\d{3})[ \-.]?\d{3}[ \-.]?\d{4}\b")
+            re_ssn: Regex::new(r"(?-u)\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b").unwrap(),
+            re_card: Regex::new(r"(?-u)\b(?:[0-9][ -]?){13,19}\b").unwrap(),
+            re_email: Regex::new(r"(?-u)\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b").unwrap(),
+            re_phone: Regex::new(r"(?-u)(?:\+1[ \-.]?)?(?:\([0-9]{3}\)|\b[0-9]{3})[ \-.]?[0-9]{3}[ \-.]?[0-9]{4}\b")
                 .unwrap(),
-            re_jwt: Regex::new(r"\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
+            re_jwt: Regex::new(r"(?-u)\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
                 .unwrap(),
-            re_dsn: Regex::new(r#"\b(?:postgres|postgresql|mysql)://[^\s'"\\]+"#).unwrap(),
-            re_secret_tok: Regex::new(r"\b(?:sk-[A-Za-z0-9_\-]{12,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xoxb-[A-Za-z0-9\-]{12,}|AIza[0-9A-Za-z_\-]{20,})\b").unwrap(),
+            re_dsn: Regex::new(
+                r#"(?-u)\b(?:postgres|postgresql|mysql)://[\x21\x23-\x26\x28-\x5b\x5d-\x5f\x61-\x7e]+"#,
+            )
+            .unwrap(),
+            re_secret_tok: Regex::new(r"(?-u)\b(?:sk-[A-Za-z0-9_\-]{12,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xoxb-[A-Za-z0-9\-]{12,}|AIza[0-9A-Za-z_\-]{20,})\b").unwrap(),
             mask_mode,
         }
     }

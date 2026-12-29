@@ -127,7 +127,7 @@ impl WithNamedQueriesAdapter {
         specs: Vec<NamedSqlQuerySpec>,
         disable_adhoc_query: bool,
     ) -> Result<Self, BridgeError> {
-        let param_re = Regex::new(r":([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
+        let param_re = Regex::new(r"(?-u):([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
         let mut queries = BTreeMap::new();
 
         for spec in specs {
