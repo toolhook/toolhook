@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Loopback-only 127.0.0.1:4040 live request inspector with 200-call RAM ring buffer and 1-click Replay."
+description = "Local-only 127.0.0.1:4040 live tool-call inspector and 1-click request replay for ToolHook."
 
 [dependencies]
 toolhook-i18n = { path = "../toolhook-i18n" }

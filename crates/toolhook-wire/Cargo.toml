@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Shared Zero-RCE binary frame protocol, IdentityEnvelope, signed envelopes, EdgeGuardrailOverlay merge algebra, and HitlCondition predicates."
+description = "Shared tunnel protocol, caller identity metadata, and policy enforcement types for ToolHook."
 
 [dependencies]
 serde = { workspace = true }

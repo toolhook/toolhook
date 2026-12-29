@@ -1,7 +1,7 @@
 {
   "name": "n8n-nodes-toolhook",
   "version": "1.2.0",
-  "description": "Official n8n community node for ToolHook zero-port MCP gateways, read-only guardrails, OpenAPI actions, and human-in-the-loop (HITL) approvals.",
+  "description": "Official n8n node for ToolHook — safely call private databases, local MCP tools, and internal APIs from n8n Cloud with read-only protection and 1-tap write approvals.",
   "license": "Apache-2.0",
   "homepage": "https://toolhook.dev",
   "repository": {

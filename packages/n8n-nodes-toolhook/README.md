@@ -1,6 +1,6 @@
 # n8n-nodes-toolhook
 
-Official n8n community node for [ToolHook](https://toolhook.dev) zero-port MCP gateways, read-only SQL guardrails, OpenAPI actions, and human-in-the-loop (HITL) approvals.
+Official n8n community node for [ToolHook](https://toolhook.dev) — safely call private databases, local MCP tools, and internal APIs from n8n Cloud without opening firewall ports, complete with local read-only protection and 1-tap write approvals.
 
 ## Supported Operations
 

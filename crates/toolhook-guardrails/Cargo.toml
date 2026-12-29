@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Deterministic local SQL dual-layer read-only locks, linear-time O(n) PII redaction, and loop circuit breakers."
+description = "Local read-only SQL protection, automatic PII masking, and runaway-agent rate guards for ToolHook."
 
 [dependencies]
 toolhook-i18n = { path = "../toolhook-i18n" }

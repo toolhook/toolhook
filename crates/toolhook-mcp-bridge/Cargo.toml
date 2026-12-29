@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Upstream adapters for ToolHook Local Edge: cleanroom stdio MCP supervisor, OpenAPI Origin-pinned anti-SSRF guard, and read-only SQL adapter."
+description = "Local connectors for stdio MCP servers, OpenAPI services, read-only databases, and MCP Skills playbooks."
 
 [dependencies]
 toolhook-wire = { path = "../toolhook-wire" }

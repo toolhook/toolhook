@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Remote MCP OAuth 2.1, CORS, RFC 9728, RFC 8414, PKCE S256 & RFC 7591 DCR diagnostic checker."
+description = "Instant readiness checker for Remote MCP endpoints (HTTPS, CORS, OAuth 2.1 login, automatic client registration, and MCP Skills)."
 
 [dependencies]
 reqwest = { workspace = true }

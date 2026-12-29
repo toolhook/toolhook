@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "ToolHook Local Edge CLI binary (Apache-2.0)."
+description = "Safely connect private databases, local MCP tools, and internal APIs to Cloud AI Agents with zero open ports and local data protection."
 
 [[bin]]
 name = "toolhook"

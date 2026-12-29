@@ -1,7 +1,7 @@
 ---
 name: toolhook-skill
 version: "1.2.0"
-description: Connect private databases, local stdio MCP servers, internal OpenAPI services, and SEP-2640 SKILL.md directories to Cloud AI Agents (Claude Web/iOS, ChatGPT, Cursor Cloud, Vapi, Retell, n8n Cloud) using the Apache-2.0 ToolHook Local Edge CLI.
+description: Safely connect private databases, local stdio MCP tools, internal APIs, and team SKILL.md playbooks to Cloud AI Agents (Claude Web/iOS, ChatGPT, Cursor Cloud, Vapi, Retell, n8n Cloud) with local data protection and 1-tap write approvals.
 ---
 
 # ToolHook Local Edge Skill
