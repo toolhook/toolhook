@@ -1166,6 +1166,8 @@ pub async fn run_frame_tunnel_session_with_outcome(
 
 #[tokio::main]
 async fn main() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     let locale = Locale::from_cli_or_env(cli.lang.as_deref());
 

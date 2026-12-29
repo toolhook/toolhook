@@ -246,6 +246,7 @@ pub fn build_isolated_stdio_command(
     args: &[String],
     env_allow: &[String],
 ) -> (Command, SandboxTier) {
+    #[cfg(target_os = "macos")]
     let real_home = std::env::var_os("HOME").map(PathBuf::from);
     let cleanroom_home = ensure_cleanroom_home();
     let work_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
