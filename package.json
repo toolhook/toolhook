@@ -1,7 +1,7 @@
 {
   "name": "toolhook",
   "version": "0.0.1",
-  "description": "Zero-port private tunnel, zero-config OAuth 2.1 gateway, and open-source local guardrails for AI Agent tools (MCP, Vapi, OpenAPI).",
+  "description": "Connect private databases, local stdio MCP tools, and internal APIs safely to Cloud AI Agents with local read-only protection, PII masking, and 1-tap mobile approvals.",
   "keywords": [
     "mcp",
     "model-context-protocol",

@@ -1,57 +1,72 @@
-# ToolHook (Local Edge — Apache-2.0)
+# ToolHook (Open-Source Local Edge — Apache-2.0)
 
-**Zero-Port Private Tunnel, Zero-Config OAuth 2.1, `SEP-2640` Skills over MCP, and Open-Source Local Guardrails for AI Agent Tools.**
+**Connect private databases, local `stdio` MCP tools, and internal APIs safely to Cloud AI Agents in 10 seconds.**
 
-Connect **Claude Web / iOS, ChatGPT, Cursor Cloud, Vapi, Retell AI, and n8n Cloud** to private databases (`PostgreSQL`, `MySQL`, `SQLite`), local `stdio` MCP servers, internal OpenAPI services, and local **`SKILL.md` workflow directories** in seconds — with dual-layer `READ ONLY` SQL locks, linear-time `O(n)` PII redaction, signed cloud tightening overlays, and 1-tap Telegram/Slack write approvals.
+ToolHook gives **Claude Web & iOS, ChatGPT, Cursor Cloud, Vapi, Retell AI, and n8n Cloud** fast, controlled access to private `PostgreSQL`, `MySQL`, and `SQLite` databases, local `stdio` MCP servers, internal OpenAPI services, and Markdown `SKILL.md` playbooks—without opening inbound firewall ports or migrating your domain's DNS.
 
-- Website: [https://toolhook.dev](https://toolhook.dev)
-- Free Remote MCP OAuth 2.1 & Skills Tester: [https://tunnelmcp.dev](https://tunnelmcp.dev)
+- **Website:** [https://toolhook.dev](https://toolhook.dev)
+- **Documentation & Web Console Guide:** [https://toolhook.dev/docs/](https://toolhook.dev/docs/)
+- **Free Remote MCP OAuth 2.1 Tester:** [https://tunnelmcp.dev](https://tunnelmcp.dev)
+
+## Why Builders & AI Agencies Use ToolHook
+
+- **Credentials & Unmasked Data Stay Local:** Database passwords live exclusively on your server. Queries run inside enforced `READ ONLY` database sessions with row limits, and sensitive fields (SSNs, phone numbers, emails, payment cards, API keys) are masked in local memory *before* responses leave your machine.
+- **Zero-Setup OAuth 2.1 + Dual Voice & Chat Endpoints:** Every tunnel automatically serves a ready-to-connect `/mcp` endpoint (for Claude, ChatGPT, and Cursor) alongside a low-latency `/vapi` webhook (for Vapi and Retell voice agents).
+- **1-Tap Mobile Approvals for Writes:** Allow AI agents to read freely while pausing sensitive write actions (such as refunds, cancellations, or script runs) for a 1-tap Approve / Deny on Telegram, Slack, or the Web Console—with voice-safe responses so live phone calls never time out.
+- **Local Debugging & Multi-Client Delivery:** Inspect and replay requests locally at `http://127.0.0.1:4040`, onboard client servers without SSH keys (`--enroll`), and manage isolated client Workspaces from [app.toolhook.dev](https://app.toolhook.dev).
 
 ## Quick Start
 
-Zero dependencies required via Node 18+ (automatically delegates to the native Rust binary when installed):
+Requires Node.js 18+ for `npx` (or install the standalone binary via `curl -fsSL https://get.toolhook.dev/install.sh | sh` or `brew install toolhook/tap/toolhook`):
 
 ```bash
-# Diagnose any remote MCP endpoint (OAuth 2.1, CORS, RFC 9728, DCR, SEP-2640 Skills)
+# 1. Test any remote MCP URL for HTTPS, CORS, and OAuth 2.1 compatibility
 npx toolhook check https://example.com/mcp
 
-# Expose a read-only, PII-masked Postgres DB + zero-code local SOP skills
+# 2. Connect a private PostgreSQL database in read-only mode with local PII masking
 npx toolhook connect postgres://readonly@127.0.0.1:5432/prod \
   --read-only \
-  --mask-columns=ssn,phone,email \
-  --skills ./skills
+  --mask-columns=ssn,phone,email
+
+# 3. Expose a local stdio MCP server as an authenticated remote HTTPS endpoint
+npx toolhook expose --mcp "npx -y @modelcontextprotocol/server-filesystem ./docs"
 ```
 
-## Workspace Crates (`v0.1.0-rc.1`, Pure Rust + `rustls`, Zero OpenSSL)
+## Repository Structure (Pure Rust + `rustls`, Zero OpenSSL)
 
-| Crate | Purpose |
+| Crate | Responsibility |
 |---|---|
-| `toolhook-i18n` | Typed BCP-47 multi-language catalog (`en` default, extensible to future locales) |
-| `toolhook-wire` | 16-byte Zero-RCE binary frame protocol (incl. `0x05`/`0x15` allowlisted MCP extension frames), `IdentityEnvelope`, `Ed25519` envelopes, `(∨, ∪, ∩, min)` `EdgeGuardrailOverlay`, and fail-closed `HitlCondition` |
-| `toolhook-guardrails` | Dual-layer SQL AST read-only verifier (PG/MySQL/SQLite), `O(n)` PII scrubber (Luhn/SSN/Email/Phone/JWT/Secrets), and loop circuit breaker |
-| `toolhook-check` | Remote MCP OAuth 2.1, CORS `Access-Control-Expose-Headers`, RFC 9728, RFC 8414, PKCE `S256`, and DCR checker |
-| `toolhook-mcp-bridge` | Cleanroom `.env_clear()` `stdio` MCP supervisor, OpenAPI Origin-pinned anti-SSRF guard, Postgres/SQLite read-only adapters, and **`SEP-2640` `LocalSkillsVault`** (symlink-jailed, scrub-then-hash `SHA-256`, auto `skill://toolhook-guardrails/SKILL.md`) |
-| `toolhook-inspector` | Loopback-only `127.0.0.1:4040` live inspector with 200-call RAM ring buffer and 1-click Replay |
-| `toolhook-cli` | `toolhook` binary with `--skills`, `--auto-guardrail-skill`, `--enroll`, `--lang`, `--json` NDJSON readiness, and `--detach` daemon mode |
+| `toolhook-cli` | Main `toolhook` CLI (`connect`, `expose`, `up`, `login`, `check`, `doctor`, `logs`, `upgrade`, `demo`) |
+| `toolhook-guardrails` | Database read-only enforcement (PostgreSQL, MySQL, SQLite), local PII masking, and rate/error circuit breakers |
+| `toolhook-mcp-bridge` | Clean-environment `stdio` MCP supervisor, OpenAPI adapter, database adapters, and local `SKILL.md` playbook server |
+| `toolhook-inspector` | Local-only `127.0.0.1:4040` live request inspector and read-only replay UI |
+| `toolhook-check` | Remote MCP HTTPS, CORS, and OAuth 2.1 / Dynamic Client Registration diagnostic engine |
+| `toolhook-wire` | Typed encrypted tunnel framing, policy verification, and human-approval receipt checks |
+| `toolhook-i18n` | Multi-language message catalog (`en` default, extensible to additional locales) |
 
-## Build & Test
+## Build & Verify Locally
 
 ```bash
 cargo test --workspace
 cargo run -p toolhook-cli -- doctor --json
 ```
 
-## Security Model
+Official release binaries include SHA-256 checksums and GitHub Actions Sigstore build attestations:
 
-- Cloud → Local Edge strictly accepts only 5 typed frame types (`TOOL_INVOKE`, `PING`, `CONTROL_FREEZE`, `SNAPSHOT_ACK`, and allowlisted `MCP_EXTENSION_RPC`).
-- `MCP_EXTENSION_RPC` permits only read/discovery methods (`skills/list`, `skills/get`, `resources/list`, `resources/templates/list`, `resources/read`, `resources/directory/read`, `prompts/list`, `prompts/get`).
-- Generic L4 TCP stream kinds (`0x20..=0x2F`) are hard-rejected.
-- Database credentials, `READ ONLY` enforcement, PII redaction, and `LocalSkillsVault` canonical path-jail checks execute 100% locally before data enters the encrypted tunnel.
-- Skills files are **scrubbed before `SHA-256` hashing**, so client integrity checks pass while zero secrets or RFC 1918 IPs leave localhost.
-- Cloud guardrail overlays can only tighten — never weaken — local protections.
+```bash
+gh attestation verify toolhook --repo toolhook/toolhook
+```
+
+## Local Safety Guarantees
+
+- **Strict Inbound Command Boundary:** Connected `Local Edge` clients only accept structured tool invocations, health checks, freeze signals, and signed policy updates—never arbitrary shell commands or raw port-forwarding traffic.
+- **One-Way Cloud Policy Tightening:** Team rules configured in the ToolHook Web Console can add extra masked columns, narrow allowed tables, or lower rate limits, but can never turn off a local `READ ONLY` database lock or weaken local PII rules.
+- **Secret-Safe Markdown Playbooks (`--skills`):** Local `SKILL.md` folders are sandboxed to their directory and scrubbed of secrets and private IP addresses locally before being served to agents.
+
+See [Security & Data Privacy](https://toolhook.dev/docs/security-and-privacy/) and [Policies & Guardrails](https://toolhook.dev/docs/policies-and-guardrails/) for full technical details.
 
 ## License & Trademarks
 
-- Source code is licensed under the [Apache License, Version 2.0](./LICENSE) — 100% approved for internal commercial production use.
-- See [NOTICE](./NOTICE) and [TRADEMARK.md](./TRADEMARK.md) for trademark restrictions (third parties may not use ToolHook marks to offer hosted SaaS or commercial support services).
+- Source code is licensed under the [Apache License, Version 2.0](./LICENSE) — approved for commercial and internal production use.
+- See [NOTICE](./NOTICE) and [TRADEMARK.md](./TRADEMARK.md) for trademark terms (third parties may not use ToolHook branding to offer competing hosted SaaS or commercial support).
 - Contributions are welcome under DCO 1.1; see [CONTRIBUTING.md](./CONTRIBUTING.md).

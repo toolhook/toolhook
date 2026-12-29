@@ -32,7 +32,7 @@ use toolhook_wire::{
 #[command(
     name = "toolhook",
     version,
-    about = "Zero-port private tunnel, zero-config OAuth 2.1, and open-source local guardrails for AI Agent tools."
+    about = "Connect private databases, local MCP tools, and internal APIs safely to Cloud AI Agents."
 )]
 struct Cli {
     /// Output newline-delimited JSON events for Coding-Agent automation
@@ -82,7 +82,7 @@ enum Commands {
     },
     /// Check local clock, inspector port availability, and config readiness
     Doctor,
-    /// Connect a private database over an outbound encrypted Zero-RCE tunnel
+    /// Connect a private database safely with local read-only protection and PII masking
     Connect {
         dsn: String,
         #[arg(long, default_value_t = true)]
@@ -91,7 +91,7 @@ enum Commands {
         mask_columns: Option<String>,
         #[arg(long)]
         tables: Option<String>,
-        /// Mount a local SEP-2640 skills directory (SKILL.md folders, sandboxed + PII-scrubbed)
+        /// Attach a local skills directory (SKILL.md playbooks, automatically scrubbed of secrets)
         #[arg(long)]
         skills: Option<PathBuf>,
         /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
