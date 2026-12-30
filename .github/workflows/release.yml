@@ -16,12 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
-            target: aarch64-apple-darwin
-            asset: toolhook-darwin-arm64
-          - os: macos-15
-            target: x86_64-apple-darwin
-            asset: toolhook-darwin-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             asset: toolhook-linux-x64-musl
@@ -58,8 +52,31 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build macOS arm64 and x64 release binaries
+        run: |
+          mkdir -p dist
+          cargo build --release --locked --bin toolhook --target aarch64-apple-darwin
+          cp target/aarch64-apple-darwin/release/toolhook dist/toolhook-darwin-arm64
+          cargo build --release --locked --bin toolhook --target x86_64-apple-darwin
+          cp target/x86_64-apple-darwin/release/toolhook dist/toolhook-darwin-x64
+      - name: Attest macOS build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/toolhook-darwin-*"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolhook-darwin-universal-pair
+          path: dist/toolhook-darwin-*
+
   publish-release:
-    needs: build-binaries
+    needs: [build-binaries, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +97,7 @@ jobs:
           generate_release_notes: true
 
   publish-docker:
-    needs: build-binaries
+    needs: [build-binaries, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
