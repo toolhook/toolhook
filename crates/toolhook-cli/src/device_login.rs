@@ -203,6 +203,7 @@ pub async fn poll_device_authorization_once(
 /// (zero world-readable TOCTOU window).
 pub fn save_bootstrap_credentials(path: &Path, payload: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
+        #[cfg(unix)]
         let existed = parent.exists();
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         #[cfg(unix)]

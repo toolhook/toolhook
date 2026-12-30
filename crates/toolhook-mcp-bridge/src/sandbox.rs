@@ -286,7 +286,7 @@ pub fn build_isolated_stdio_command(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let (mut cmd, tier) = {
-        let _ = (real_home, work_dir);
+        let _ = &work_dir;
         let mut c = Command::new(program);
         c.args(args);
         (c, SandboxTier::CleanroomEnvFallback)
