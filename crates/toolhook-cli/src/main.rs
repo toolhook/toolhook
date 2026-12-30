@@ -97,7 +97,7 @@ enum Commands {
         /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto")]
+        #[arg(long, default_value = "auto", hide = true)]
         region: String,
         #[arg(long)]
         relay_quic: Option<String>,
@@ -128,7 +128,7 @@ enum Commands {
         skills: Option<PathBuf>,
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto")]
+        #[arg(long, default_value = "auto", hide = true)]
         region: String,
         #[arg(long)]
         relay_ws: Option<String>,
@@ -155,7 +155,7 @@ enum Commands {
         skills: Option<PathBuf>,
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto")]
+        #[arg(long, default_value = "auto", hide = true)]
         region: String,
         #[arg(long)]
         relay_ws: Option<String>,
@@ -170,14 +170,17 @@ enum Commands {
     Status { tunnel_id: Option<String> },
     /// Gracefully stop a detached Local Edge daemon tunnel via SIGTERM
     Stop { tunnel_id: String },
-    /// Sign in via RFC 8628 browser device authorization code flow
+    /// Sign in via 1-click browser authorization (RFC 8628 device flow)
     Login {
         #[arg(long, default_value = "https://api.toolhook.dev")]
         cp_url: String,
         #[arg(long)]
         bootstrap_out: Option<PathBuf>,
-        #[arg(long, default_value_t = 30)]
+        #[arg(long, default_value_t = 180)]
         max_polls: u32,
+        /// Print the authorization URL without automatically launching a browser
+        #[arg(long)]
+        no_browser: bool,
     },
     /// Submit explicit one-line feedback (zero silent background telemetry)
     Feedback {
@@ -2139,6 +2142,7 @@ async fn main() {
             cp_url,
             bootstrap_out,
             max_polls,
+            no_browser,
         } => {
             let started =
                 match toolhook_cli::device_login::start_device_authorization(&cp_url).await {
@@ -2150,18 +2154,39 @@ async fn main() {
             let verify_uri = started["verification_uri"]
                 .as_str()
                 .unwrap_or("https://app.toolhook.dev/device");
+            let complete_uri = toolhook_cli::device_login::resolve_verification_url(&started);
+            let poll_secs = started["interval"].as_u64().unwrap_or(1).clamp(1, 5);
+
+            let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+            let opened = if !no_browser && !cli.json && is_tty {
+                toolhook_cli::device_login::try_open_browser(&complete_uri)
+            } else {
+                false
+            };
+
             if cli.json {
                 println!(
                     "{}",
                     serde_json::json!({
                         "event": "device_auth_started",
                         "user_code": user_code,
-                        "verification_uri": verify_uri
+                        "verification_uri": verify_uri,
+                        "verification_uri_complete": complete_uri,
+                        "browser_opened": opened
                     })
                 );
+            } else if opened {
+                println!("Opened browser to authorize ToolHook CLI (session code: {user_code}).");
+                println!("If the page did not open automatically, visit:\n  {complete_uri}");
+                println!("Waiting for approval in browser...");
             } else {
-                println!("Open {verify_uri} and enter code: {user_code}");
+                println!(
+                    "Open this URL in your browser to authorize ToolHook CLI (code: {user_code}):"
+                );
+                println!("  {complete_uri}");
+                println!("Waiting for approval in browser...");
             }
+
             let mut approved = None;
             for _ in 0..max_polls {
                 match toolhook_cli::device_login::poll_device_authorization_once(
@@ -2174,7 +2199,7 @@ async fn main() {
                         approved = Some(val);
                         break;
                     }
-                    Ok(None) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+                    Ok(None) => tokio::time::sleep(std::time::Duration::from_secs(poll_secs)).await,
                     Err(e) => emit_error(cli.json, "DEVICE_AUTH_FAILED", e, "toolhook login"),
                 }
             }
@@ -2203,12 +2228,20 @@ async fn main() {
                     serde_json::json!({
                         "event": "login_complete",
                         "bootstrap_path": out_path.display().to_string(),
-                        "workspace_id": creds.get("workspace_id")
+                        "workspace_id": creds.get("workspace_id"),
+                        "tunnel_id": creds.get("tunnel_id"),
+                        "slug": creds.get("slug"),
+                        "mcp_url": creds.get("mcp_url")
                     })
                 );
             } else {
+                let slug_note = creds
+                    .get("slug")
+                    .and_then(|v| v.as_str())
+                    .map(|s| format!(" (tunnel: {s})"))
+                    .unwrap_or_default();
                 println!(
-                    "Login complete. Saved credentials (0600) to {}",
+                    "Authorized{slug_note}! Saved credentials (0600) to {}",
                     out_path.display()
                 );
             }

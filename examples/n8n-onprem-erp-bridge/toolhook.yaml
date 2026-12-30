@@ -1,5 +1,5 @@
 version: 1
-region: eu-central
+region: auto
 tunnel_id: n8n-onprem-erp
 
 upstream:

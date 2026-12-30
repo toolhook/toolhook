@@ -1,5 +1,5 @@
 version: 1
-region: us-east
+region: auto
 tunnel_id: aws-private-rds-claude
 custom_domain: rds-mcp.internal.example
 

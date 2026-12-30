@@ -1,36 +1,51 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const VERSION = "1.2.0";
+const RELEASE_ORIGIN = process.env.TOOLHOOK_RELEASE_ORIGIN || "https://get.toolhook.dev";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
+
+const PLATFORM_MAP = {
+  "darwin-arm64": { pkg: "@toolhook/cli-darwin-arm64", artifact: "toolhook-darwin-arm64", ext: "" },
+  "darwin-x64": { pkg: "@toolhook/cli-darwin-x64", artifact: "toolhook-darwin-x64", ext: "" },
+  "linux-x64": { pkg: "@toolhook/cli-linux-x64-musl", artifact: "toolhook-linux-x64-musl", ext: "" },
+  "linux-arm64": { pkg: "@toolhook/cli-linux-arm64-musl", artifact: "toolhook-linux-arm64-musl", ext: "" },
+  "win32-x64": { pkg: "@toolhook/cli-win32-x64", artifact: "toolhook-win32-x64.exe", ext: ".exe" },
+};
+
+function getCachedBinaryPath() {
+  const entry = PLATFORM_MAP[`${process.platform}-${process.arch}`];
+  if (!entry) return null;
+  const home = os.homedir() || os.tmpdir();
+  return path.join(home, ".toolhook", "bin", `toolhook-v${VERSION}${entry.ext}`);
+}
 
 function findNativeBinary() {
   if (process.env.TOOLHOOK_BIN && fs.existsSync(process.env.TOOLHOOK_BIN)) {
     return process.env.TOOLHOOK_BIN;
   }
 
-  const platformPkgMap = {
-    "darwin-arm64": "@toolhook/cli-darwin-arm64",
-    "darwin-x64": "@toolhook/cli-darwin-x64",
-    "linux-x64": "@toolhook/cli-linux-x64-musl",
-    "linux-arm64": "@toolhook/cli-linux-arm64-musl",
-    "win32-x64": "@toolhook/cli-win32-x64",
-  };
-  const key = `${process.platform}-${process.arch}`;
-  const pkgName = platformPkgMap[key];
-  if (pkgName) {
+  const entry = PLATFORM_MAP[`${process.platform}-${process.arch}`];
+  if (entry) {
     try {
-      const resolved = require.resolve(`${pkgName}/bin/toolhook${process.platform === "win32" ? ".exe" : ""}`);
+      const resolved = require.resolve(`${entry.pkg}/bin/toolhook${entry.ext}`);
       if (fs.existsSync(resolved)) return resolved;
     } catch {
-      // Optional native package not installed yet
+      // Optional native package not installed; fall through to verified release cache
     }
+  }
+
+  const cached = getCachedBinaryPath();
+  if (cached && fs.existsSync(cached)) {
+    return cached;
   }
 
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -44,8 +59,85 @@ function findNativeBinary() {
   return null;
 }
 
-const nativeBin = findNativeBinary();
+async function ensureCachedReleaseBinary() {
+  const entry = PLATFORM_MAP[`${process.platform}-${process.arch}`];
+  const destPath = getCachedBinaryPath();
+  if (!entry || !destPath) return null;
+  if (fs.existsSync(destPath)) return destPath;
+
+  const baseUrl = `${RELEASE_ORIGIN.replace(/\/$/, "")}/releases/v${VERSION}`;
+  const sumsRes = await fetch(`${baseUrl}/SHA256SUMS`);
+  if (!sumsRes.ok) {
+    throw new Error(`Failed to fetch SHA256SUMS from ${baseUrl} (HTTP ${sumsRes.status})`);
+  }
+  const sumsText = await sumsRes.text();
+  let expectedSha = null;
+  for (const line of sumsText.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2 && parts[1].replace(/^\*/, "") === entry.artifact) {
+      expectedSha = parts[0].toLowerCase();
+      break;
+    }
+  }
+  if (!expectedSha || !/^[0-9a-f]{64}$/.test(expectedSha)) {
+    throw new Error(`Missing valid SHA-256 entry for ${entry.artifact}`);
+  }
+
+  if (!process.argv.includes("--json")) {
+    process.stderr.write(`Downloading ToolHook CLI v${VERSION} (${entry.artifact})...\n`);
+  }
+  const binRes = await fetch(`${baseUrl}/${entry.artifact}`);
+  if (!binRes.ok) {
+    throw new Error(`Failed to download ${entry.artifact} (HTTP ${binRes.status})`);
+  }
+  const buf = Buffer.from(await binRes.arrayBuffer());
+  const actualSha = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+  if (actualSha !== expectedSha) {
+    throw new Error(`SHA-256 verification failed for ${entry.artifact} (expected ${expectedSha}, got ${actualSha})`);
+  }
+
+  const binDir = path.dirname(destPath);
+  const rootDir = path.dirname(binDir);
+  if (!fs.existsSync(rootDir)) {
+    fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 });
+  }
+  fs.mkdirSync(binDir, { recursive: true, mode: 0o755 });
+  const tmpPath = `${destPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, buf, { mode: 0o755 });
+  if (process.platform !== "win32") {
+    fs.chmodSync(tmpPath, 0o755);
+  }
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
+}
+
 const args = process.argv.slice(2);
+let nativeBin = findNativeBinary();
+
+const NATIVE_COMMANDS = new Set([
+  "login",
+  "connect",
+  "expose",
+  "up",
+  "doctor",
+  "demo",
+  "pause",
+  "status",
+  "stop",
+  "logs",
+  "feedback",
+]);
+const primaryCmd = args.find((a) => !a.startsWith("-")) || "";
+
+if (!nativeBin && NATIVE_COMMANDS.has(primaryCmd)) {
+  try {
+    nativeBin = await ensureCachedReleaseBinary();
+  } catch (err) {
+    console.error(`[FAIL] Unable to bootstrap native ToolHook CLI v${VERSION}: ${err.message}`);
+    console.error("Install directly via: curl -fsSL https://get.toolhook.dev/install.sh | sh");
+    process.exit(1);
+  }
+}
 
 if (nativeBin) {
   const result = spawnSync(nativeBin, args, {

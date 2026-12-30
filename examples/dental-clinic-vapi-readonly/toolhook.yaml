@@ -1,5 +1,5 @@
 version: 1
-region: us-east
+region: auto
 tunnel_id: dental-clinic-prod
 custom_domain: mcp.acmedental.example
 
