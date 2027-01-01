@@ -2214,7 +2214,7 @@ name = "toolhook-cli"
 version = "1.2.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "ed25519-dalek",
@@ -2281,7 +2281,7 @@ version = "1.2.0"
 dependencies = [
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "libc",
  "mysql_async",
@@ -2304,7 +2304,7 @@ dependencies = [
 name = "toolhook-wire"
 version = "1.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ciborium",
  "ed25519-dalek",
  "glob",
