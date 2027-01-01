@@ -2227,7 +2227,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
  "tokio-tungstenite",
  "toolhook-check",
@@ -2312,7 +2312,7 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "thiserror",
  "tokio",
 ]
