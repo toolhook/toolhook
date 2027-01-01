@@ -248,11 +248,7 @@ impl UpstreamAdapter for SqliteReadOnlyAdapter {
                         code: "DB_QUERY_ERROR".into(),
                         message: e.to_string(),
                     })?;
-                let col_names: Vec<String> = stmt
-                    .column_names()
-                    .iter()
-                    .map(|n| (*n).to_owned())
-                    .collect();
+                let col_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
                 let mut rows = stmt.query([]).map_err(|e| BridgeError::Rejected {
                     code: "DB_QUERY_ERROR".into(),
                     message: e.to_string(),

@@ -17,7 +17,7 @@ authors = ["ToolHook <team@toolhook.dev>"]
 license = "Apache-2.0"
 repository = "https://github.com/toolhook/toolhook"
 homepage = "https://toolhook.dev"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [workspace.dependencies]
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "signal"] }
@@ -50,7 +50,7 @@ rustls-pki-types = "1"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 webpki-roots = "1"
 
 [profile.release]

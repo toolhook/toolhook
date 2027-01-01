@@ -1694,8 +1694,10 @@ async fn main() {
                         Ok(a) => Arc::new(a),
                         Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
                     };
-                let mut cfg = LocalGuardrailConfig::default();
-                cfg.read_only = read_only;
+                let cfg = LocalGuardrailConfig {
+                    read_only,
+                    ..Default::default()
+                };
                 let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
                 {
                     let vault = match LocalSkillsVault::load(
@@ -1736,8 +1738,10 @@ async fn main() {
                         Ok(a) => Arc::new(a),
                         Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
                     };
-                let mut cfg = LocalGuardrailConfig::default();
-                cfg.read_only = read_only;
+                let cfg = LocalGuardrailConfig {
+                    read_only,
+                    ..Default::default()
+                };
                 let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
                 {
                     let vault = match LocalSkillsVault::load(
