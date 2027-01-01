@@ -80,15 +80,10 @@ pub fn recommended_upgrade_command(
         InstallChannel::NpxCache => "npx toolhook@latest".to_owned(),
         InstallChannel::Docker => {
             let tag = target_version
-                .and_then(|v| {
-                    let parts: Vec<&str> = v.trim_start_matches('v').split('.').collect();
-                    if parts.len() >= 2 {
-                        Some(format!("{}.{}", parts[0], parts[1]))
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| "1.2".to_owned());
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("v{}", v.trim_start_matches('v')))
+                .unwrap_or_else(|| "latest".to_owned());
             format!("docker pull ghcr.io/toolhook/toolhook:{tag}")
         }
     }

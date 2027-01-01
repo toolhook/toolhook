@@ -3,6 +3,9 @@ contact_links:
   - name: Report a Security Vulnerability (Private)
     url: https://github.com/toolhook/toolhook/blob/main/SECURITY.md
     about: Please do not file public issues for security vulnerabilities. Follow SECURITY.md or email security@toolhook.dev.
+  - name: Questions & Community Discussions
+    url: https://github.com/toolhook/toolhook/discussions
+    about: Ask architecture, MCP, OAuth 2.1, or setup questions and share integration ideas with the community.
   - name: Documentation & Quickstart Guides
     url: https://toolhook.dev/docs/
     about: Official setup guides for PostgreSQL, MySQL, SQLite, local MCP servers, OpenAPI, Vapi, Claude, and ChatGPT.

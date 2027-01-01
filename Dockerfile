@@ -8,6 +8,7 @@ RUN cargo build --release --locked --bin toolhook \
 
 FROM scratch
 USER 65532:65532
+ENV HOME=/tmp
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /src/target/release/toolhook /toolhook
 ENTRYPOINT ["/toolhook"]

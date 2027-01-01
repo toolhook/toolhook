@@ -1,5 +1,6 @@
 # ToolHook Local Edge
 
+[![CI](https://github.com/toolhook/toolhook/actions/workflows/ci.yml/badge.svg)](https://github.com/toolhook/toolhook/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981.svg)](./LICENSE)
 [![npm version](https://img.shields.io/npm/v/toolhook.svg?color=10B981)](https://www.npmjs.com/package/toolhook)
 [![Docs](https://img.shields.io/badge/docs-toolhook.dev-09090B.svg)](https://toolhook.dev/docs/)
@@ -11,6 +12,7 @@ ToolHook gives **Claude Web & iOS, ChatGPT, Cursor Cloud, Vapi, Retell AI, and n
 
 - **Website:** [https://toolhook.dev](https://toolhook.dev)
 - **Documentation & Console Guide:** [https://toolhook.dev/docs/](https://toolhook.dev/docs/)
+- **Community Discussions:** [https://github.com/toolhook/toolhook/discussions](https://github.com/toolhook/toolhook/discussions)
 - **System Status:** [https://status.toolhook.dev](https://status.toolhook.dev)
 - **Remote MCP OAuth 2.1 Tester:** [https://tunnelmcp.dev](https://tunnelmcp.dev)
 
@@ -35,14 +37,20 @@ ToolHook gives **Claude Web & iOS, ChatGPT, Cursor Cloud, Vapi, Retell AI, and n
 
 ## Quick Start
 
-Run directly via `npx` (Node.js 18+) or install the standalone verified Rust binary:
+Run directly via `npx` (Node.js 18+), Homebrew, the standalone binary installer, or the distroless GHCR container image:
 
 ```bash
 # Option A: Zero-install via npx (downloads & SHA-256 verifies the native Rust binary)
 npx toolhook --version
 
-# Option B: Standalone binary installer (macOS & Linux, x64 / arm64)
+# Option B: Homebrew (macOS & Linux)
+brew install toolhook/tap/toolhook
+
+# Option C: Standalone binary installer (macOS & Linux, x64 / arm64)
 curl -fsSL https://get.toolhook.dev/install.sh | sh
+
+# Option D: Distroless multi-arch container (~4 MB, FROM scratch, non-root UID 65532)
+docker run --rm ghcr.io/toolhook/toolhook:latest --version
 ```
 
 Connect your first local source:

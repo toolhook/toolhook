@@ -15,6 +15,13 @@ Use this skill whenever you need to diagnose a remote MCP OAuth 2.1 endpoint, ex
 3. **Zero-Secret Context Hygiene**: Never read, `cat`, echo, or print raw database passwords, `.env` secret values, bearer tokens, or private keys in chat output. Inspect `.env` variable **names** only.
 4. When a command exits non-zero, read its JSON `error_code` and run or surface `fix_command`. If `RELAY_TICKET_MISSING` occurs, run `npx toolhook login` and show the printed 1-click browser authorization link (`https://app.toolhook.dev/device?...`) so the user can approve directly without typing any code (if running on a remote SSH/container IP, remind them to check the remote-device confirmation box on `/device`).
 
+## Install Channels
+
+- Zero-install (Node 18+): `npx toolhook --version`
+- Homebrew (macOS / Linux): `brew install toolhook/tap/toolhook`
+- Standalone binary (macOS / Linux, SHA-256 verified): `curl -fsSL https://get.toolhook.dev/install.sh | sh`
+- Distroless container (~4 MB, `FROM scratch`): `docker run --rm ghcr.io/toolhook/toolhook:latest --version`
+
 ## Core Workflows
 
 ### 1. Diagnose a Remote MCP Endpoint (Zero Login Required)
