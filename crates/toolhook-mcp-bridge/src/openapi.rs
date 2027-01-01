@@ -215,6 +215,18 @@ impl UpstreamAdapter for OpenApiAdapter {
         };
         if let Some(body) = args.get("body") {
             req = req.json(body);
+        } else if matches!(op.method.as_str(), "POST" | "PUT" | "PATCH") {
+            if let Some(obj) = args.as_object() {
+                let mut rest = serde_json::Map::new();
+                for (k, v) in obj {
+                    if !op.path_template.contains(&format!("{{{k}}}")) {
+                        rest.insert(k.clone(), v.clone());
+                    }
+                }
+                if !rest.is_empty() {
+                    req = req.json(&Value::Object(rest));
+                }
+            }
         }
 
         let resp = req

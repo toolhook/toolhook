@@ -150,6 +150,15 @@ enum Commands {
         /// Local or internal OpenAPI 3.x JSON path or URL
         #[arg(long)]
         openapi: Option<String>,
+        /// Enforce local read-only guardrail (pass --read-only=false to allow conditional HITL writes)
+        #[arg(
+            long,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set
+        )]
+        read_only: bool,
         /// Strip ambient host secrets (AWS_*, SSH_AUTH_SOCK, GITHUB_TOKEN) from stdio MCP child
         #[arg(long, default_value_t = true)]
         isolate: bool,
@@ -1625,6 +1634,7 @@ async fn main() {
         Commands::Expose {
             mcp,
             openapi,
+            read_only,
             isolate,
             env_allow,
             skills,
@@ -1684,7 +1694,8 @@ async fn main() {
                         Ok(a) => Arc::new(a),
                         Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
                     };
-                let cfg = LocalGuardrailConfig::default();
+                let mut cfg = LocalGuardrailConfig::default();
+                cfg.read_only = read_only;
                 let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
                 {
                     let vault = match LocalSkillsVault::load(
@@ -1725,7 +1736,8 @@ async fn main() {
                         Ok(a) => Arc::new(a),
                         Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
                     };
-                let cfg = LocalGuardrailConfig::default();
+                let mut cfg = LocalGuardrailConfig::default();
+                cfg.read_only = read_only;
                 let adapter: Arc<dyn UpstreamAdapter> = if skills.is_some() || auto_guardrail_skill
                 {
                     let vault = match LocalSkillsVault::load(

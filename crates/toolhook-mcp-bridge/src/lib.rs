@@ -220,15 +220,23 @@ impl OpenApiOriginGuard {
             .into_iter()
             .map(|r| (r.method.to_ascii_uppercase(), r.path_template))
             .collect();
-        // Disable redirects to stop 302 bounces into cloud metadata (169.254.169.254)
-        let client = reqwest::Client::builder()
+        // Disable redirects to stop 302 bounces into cloud metadata (169.254.169.254),
+        // and bypass ambient HTTP(S)_PROXY when calling local loopback upstreams.
+        let mut client_builder = reqwest::Client::builder()
             .user_agent(concat!(
                 "toolhook-cli/",
                 env!("CARGO_PKG_VERSION"),
                 " (+https://toolhook.dev)"
             ))
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(5));
+        if matches!(
+            base_url.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        ) {
+            client_builder = client_builder.no_proxy();
+        }
+        let client = client_builder
             .build()
             .map_err(|e| BridgeError::Upstream(e.to_string()))?;
 
