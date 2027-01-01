@@ -47,7 +47,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -70,7 +70,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist/toolhook-darwin-*"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: toolhook-darwin-universal-pair
           path: dist/toolhook-darwin-*
