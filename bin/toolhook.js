@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const VERSION = "1.2.0";
+const USER_AGENT = `toolhook-cli/${VERSION} (+https://toolhook.dev)`;
 const RELEASE_ORIGIN = process.env.TOOLHOOK_RELEASE_ORIGIN || "https://get.toolhook.dev";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -66,7 +67,9 @@ async function ensureCachedReleaseBinary() {
   if (fs.existsSync(destPath)) return destPath;
 
   const baseUrl = `${RELEASE_ORIGIN.replace(/\/$/, "")}/releases/v${VERSION}`;
-  const sumsRes = await fetch(`${baseUrl}/SHA256SUMS`);
+  const sumsRes = await fetch(`${baseUrl}/SHA256SUMS`, {
+    headers: { "user-agent": USER_AGENT },
+  });
   if (!sumsRes.ok) {
     throw new Error(`Failed to fetch SHA256SUMS from ${baseUrl} (HTTP ${sumsRes.status})`);
   }
@@ -86,7 +89,9 @@ async function ensureCachedReleaseBinary() {
   if (!process.argv.includes("--json")) {
     process.stderr.write(`Downloading ToolHook CLI v${VERSION} (${entry.artifact})...\n`);
   }
-  const binRes = await fetch(`${baseUrl}/${entry.artifact}`);
+  const binRes = await fetch(`${baseUrl}/${entry.artifact}`, {
+    headers: { "user-agent": USER_AGENT },
+  });
   if (!binRes.ok) {
     throw new Error(`Failed to download ${entry.artifact} (HTTP ${binRes.status})`);
   }
@@ -119,6 +124,8 @@ const NATIVE_COMMANDS = new Set([
   "connect",
   "expose",
   "up",
+  "check",
+  "upgrade",
   "doctor",
   "demo",
   "pause",
@@ -127,15 +134,18 @@ const NATIVE_COMMANDS = new Set([
   "logs",
   "feedback",
 ]);
+const FALLBACK_CAPABLE_COMMANDS = new Set(["check", "upgrade"]);
 const primaryCmd = args.find((a) => !a.startsWith("-")) || "";
 
 if (!nativeBin && NATIVE_COMMANDS.has(primaryCmd)) {
   try {
     nativeBin = await ensureCachedReleaseBinary();
   } catch (err) {
-    console.error(`[FAIL] Unable to bootstrap native ToolHook CLI v${VERSION}: ${err.message}`);
-    console.error("Install directly via: curl -fsSL https://get.toolhook.dev/install.sh | sh");
-    process.exit(1);
+    if (!FALLBACK_CAPABLE_COMMANDS.has(primaryCmd)) {
+      console.error(`[FAIL] Unable to bootstrap native ToolHook CLI v${VERSION}: ${err.message}`);
+      console.error("Install directly via: curl -fsSL https://get.toolhook.dev/install.sh | sh");
+      process.exit(1);
+    }
   }
 }
 
@@ -152,12 +162,17 @@ const cmd = args[0];
 
 function printHelp() {
   console.log(`
-ToolHook CLI (v${VERSION} JS fallback) — https://toolhook.dev
-Zero-port private tunnel, zero-config OAuth 2.1, and open-source local guardrails for AI Agent tools.
+ToolHook CLI v${VERSION} — https://toolhook.dev
+Zero-port private tunnel, zero-config OAuth 2.1, and open-source local guardrails for AI agents.
 
 Usage:
+  npx toolhook login                    Authorize CLI in 1 click via browser approval
+  npx toolhook connect <dsn>            Connect PostgreSQL, MySQL, or SQLite with local READ ONLY & PII masking
+  npx toolhook expose --mcp "<cmd>"     Expose a local stdio MCP server or --openapi <spec>
+  npx toolhook up [--config <path>]     Run declarative guardrails from toolhook.yaml
   npx toolhook check <remote-mcp-url>   Diagnose HTTPS, CORS, RFC 9728, RFC 8414 & DCR readiness
-  npx toolhook upgrade                  Show upgrade command for npm/npx installations
+  npx toolhook doctor                   Verify local clock, loopback inspector port :4040 & environment
+  npx toolhook upgrade                  Check for updates or sync agent SKILL.md
   npx toolhook --version                Print CLI version
   npx toolhook --help                   Show this help message
 
@@ -170,8 +185,9 @@ Docs & online tester:
 async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers = { "user-agent": USER_AGENT, ...(options.headers || {}) };
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await fetch(url, { ...options, headers, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -205,7 +221,7 @@ async function runCheck(rawUrl) {
         id: 1,
         method: "initialize",
         params: {
-          protocolVersion: "2025-03-26",
+          protocolVersion: "2025-11-25",
           capabilities: {},
           clientInfo: { name: "toolhook-check", version: VERSION },
         },

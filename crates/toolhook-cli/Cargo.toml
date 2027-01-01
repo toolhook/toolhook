@@ -2,11 +2,12 @@
 name = "toolhook-cli"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Safely connect private databases, local MCP tools, and internal APIs to Cloud AI Agents with zero open ports and local data protection."
+description = "Safely connect private databases, local MCP tools, and internal APIs to cloud AI agents with zero open ports and local data protection."
 
 [[bin]]
 name = "toolhook"

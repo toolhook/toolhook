@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a reproducible defect in the ToolHook CLI, local guardrails, or MCP adapters
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file an issue. **Never include raw database credentials, `.env` secrets, or bearer tokens.** For security vulnerabilities, please report privately per [`SECURITY.md`](https://github.com/toolhook/toolhook/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: ToolHook Version
+      description: Output of `toolhook --version`
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Installation Method
+      options:
+        - npx / npm (toolhook)
+        - Install script (get.toolhook.dev/install.sh)
+        - Cargo / Built from source
+        - Docker container
+        - n8n-nodes-toolhook
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating System & Architecture
+      placeholder: "macOS 15.3 (arm64) / Ubuntu 24.04 (x86_64)"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal command or redacted `toolhook.yaml` that triggers the issue
+      placeholder: |
+        1. Run `npx toolhook connect postgres://readonly@127.0.0.1:5432/app --read-only`
+        2. Invoke tool `...` from Claude / Cursor / Vapi
+        3. Observe error `...`
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostic Output (Optional)
+      description: Redacted output of `toolhook doctor --json`
+      render: json

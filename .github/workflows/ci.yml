@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -20,9 +23,17 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace
-      - name: Verify zero OpenSSL and permissive licenses
+      - name: Verify zero OpenSSL, permissive licenses, and RustSec advisories
         uses: EmbarkStudios/cargo-deny-action@v2
-      - name: RustSec audit
-        uses: rustsec/audit-check@v2.0.0
+
+  node-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          node-version: "22"
+      - name: Verify CLI wrapper and n8n community node tests
+        run: |
+          node bin/toolhook.js --version
+          node --test packages/n8n-nodes-toolhook/test/node.test.mjs

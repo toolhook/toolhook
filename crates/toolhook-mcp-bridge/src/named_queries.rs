@@ -14,7 +14,7 @@ use toolhook_wire::{
 
 use crate::{BridgeError, UpstreamAdapter};
 
-/// Declarative parameterized read-only SQL query exposed as a typed MCP/Vapi tool (`PROTO-03`).
+/// Declarative parameterized read-only SQL query exposed as a typed MCP/Vapi tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamedSqlQuerySpec {
     pub name: String,

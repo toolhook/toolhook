@@ -26,11 +26,11 @@ cargo test --workspace
 
 1. **English only**: All code, comments, commit messages, docs, and tests in this public repository must be in English.
 2. **Pure-Rust TLS / zero OpenSSL**: Do not introduce `openssl-sys`, `native-tls`, or copyleft (`GPL`/`AGPL`/`SSPL`) dependencies.
-3. **Zero-RCE wire boundary**: Cloud-to-Edge frame types must remain strictly allowlisted (`0x01..=0x05`). Never introduce shell execution, arbitrary file read, or raw TCP proxy commands.
+3. **Zero-RCE wire boundary**: Cloud-to-Edge frame types must remain strictly allowlisted (`0x01..=0x06`). Never introduce shell execution, arbitrary file read, or raw TCP proxy commands.
 4. **Local guardrail floor**: Edge overlays pushed from the cloud may only *tighten* local guardrails — never relax `read_only`, `mask_columns`, `allowed_tables`, `require_approval_tools`, `max_rows`, or `timeout_ms`.
 5. **Security tests required**: Changes to SQL validation (`toolhook-guardrails`), PII scrubbing, `LocalSkillsVault` path sandboxing (`toolhook-mcp-bridge`), or wire decoding (`toolhook-wire`) must include negative unit tests.
 
-## Reporting Security Vulnerabilities
+## Code of Conduct & Security Policy
 
-Please do **not** open public GitHub issues for security vulnerabilities.
-Email `security@toolhook.dev` with reproduction details.
+- All participants are expected to uphold our [Code of Conduct](./CODE_OF_CONDUCT.md).
+- Please do **not** open public GitHub issues for security vulnerabilities. Follow [SECURITY.md](./SECURITY.md) and email `security@toolhook.dev` with reproduction details.

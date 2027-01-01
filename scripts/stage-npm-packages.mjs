@@ -92,6 +92,10 @@ function main() {
       name: p.package,
       version,
       description: `Prebuilt ToolHook Local Edge binary for ${p.os}-${p.cpu} (Apache-2.0, zero postinstall scripts).`,
+      author: "ToolHook <team@toolhook.dev> (https://toolhook.dev)",
+      bugs: {
+        url: "https://github.com/toolhook/toolhook/issues",
+      },
       license: "Apache-2.0",
       homepage: "https://toolhook.dev",
       repository: {
@@ -101,7 +105,7 @@ function main() {
       os: [p.os],
       cpu: [p.cpu],
       preferUnplugged: true,
-      files: [`bin/${p.bin}`, "LICENSE", "README.md"],
+      files: [`bin/${p.bin}`, "LICENSE", "NOTICE", "README.md"],
     };
 
     fs.writeFileSync(path.join(pkgDir, "package.json"), `${JSON.stringify(platformPkg, null, 2)}\n`, "utf8");
@@ -111,6 +115,7 @@ function main() {
       "utf8",
     );
     copyDocIfExists(path.join(repoRoot, "LICENSE"), path.join(pkgDir, "LICENSE"));
+    copyDocIfExists(path.join(repoRoot, "NOTICE"), path.join(pkgDir, "NOTICE"));
     optionalDeps[p.package] = version;
   }
 

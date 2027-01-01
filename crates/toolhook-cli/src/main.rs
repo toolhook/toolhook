@@ -28,17 +28,28 @@ use toolhook_wire::{
     ToolInvokePayload, ToolResultPayload,
 };
 
+fn build_cli_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "toolhook",
     version,
-    about = "Connect private databases, local MCP tools, and internal APIs safely to Cloud AI Agents."
+    about = "Connect private databases, local MCP tools, and internal APIs safely to cloud AI agents."
 )]
 struct Cli {
     /// Output newline-delimited JSON events for Coding-Agent automation
     #[arg(long, global = true)]
     json: bool,
-    /// Override CLI language (BCP-47 tag, e.g., en)
+    /// Override CLI language (BCP-47 tag: en, de, es, fr)
     #[arg(long, global = true)]
     lang: Option<String>,
     #[command(subcommand)]
@@ -49,34 +60,39 @@ struct Cli {
 enum Commands {
     /// Diagnose a remote MCP URL for HTTPS, CORS, RFC 9728, RFC 8414, PKCE S256 & DCR
     Check {
+        /// Target remote MCP endpoint URL (e.g., https://example.com/mcp)
         url: String,
         /// Publish a sanitized, noindex diagnostic scorecard URL on tunnelmcp.dev
         #[arg(long)]
         share: bool,
-        /// Override scorecard API origin (defaults to TOOLHOOK_CHECK_SHARE_API or https://tunnelmcp.dev)
-        #[arg(long)]
+        /// Override scorecard API origin
+        #[arg(long, hide = true)]
         share_api: Option<String>,
-        /// Optional partner/creator attribution code (?via=) attached to scorecard CTA
-        #[arg(long, name = "ref")]
+        /// Optional partner attribution code (?via=) attached to scorecard CTA
+        #[arg(long = "ref", value_name = "CODE")]
         ref_code: Option<String>,
     },
     /// Launch a zero-setup synthetic demo sandbox (seeded SQLite + PII masking + HITL brake + :4040 Inspector)
     Demo {
+        /// Synthetic dataset preset (e.g., dental-clinic)
         #[arg(long, default_value = "dental-clinic")]
         preset: String,
+        /// Loopback port for the local live request inspector
         #[arg(long, default_value_t = 4040)]
         inspector_port: u16,
         /// Run the 3 showcase probes, print verification summary, and exit immediately
         #[arg(long)]
         once: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         relay_quic: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         relay_ws: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         insecure_skip_tls_verify: bool,
+        /// One-time or bootstrap TunnelGrantTicket (defaults to ~/.toolhook/bootstrap.json)
         #[arg(long)]
         ticket: Option<String>,
+        /// Target fixed endpoint or tunnel ID
         #[arg(long)]
         tunnel_id: Option<String>,
     },
@@ -84,11 +100,21 @@ enum Commands {
     Doctor,
     /// Connect a private database safely with local read-only protection and PII masking
     Connect {
+        /// Database connection URL (postgres://, mysql://, or sqlite://)
         dsn: String,
-        #[arg(long, default_value_t = true)]
+        /// Enforce database-level READ ONLY session mode (pass --read-only=false to allow HITL-gated writes)
+        #[arg(
+            long,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set
+        )]
         read_only: bool,
+        /// Comma-separated column names or glob patterns to redact locally (e.g., ssn,phone,email)
         #[arg(long)]
         mask_columns: Option<String>,
+        /// Comma-separated table allowlist
         #[arg(long)]
         tables: Option<String>,
         /// Attach a local skills directory (SKILL.md playbooks, automatically scrubbed of secrets)
@@ -97,25 +123,31 @@ enum Commands {
         /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto", hide = true)]
+        /// Preferred Edge Relay region (auto, us-east, us-west, eu-central)
+        #[arg(long, default_value = "auto")]
         region: String,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         relay_quic: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         relay_ws: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         insecure_skip_tls_verify: bool,
+        /// One-time or bootstrap TunnelGrantTicket (defaults to ~/.toolhook/bootstrap.json)
         #[arg(long)]
         ticket: Option<String>,
+        /// Target fixed endpoint or tunnel ID
         #[arg(long)]
         tunnel_id: Option<String>,
+        /// Run tunnel in background daemon mode (~/.toolhook/run/)
         #[arg(long)]
         detach: bool,
     },
     /// Expose a local stdio MCP command or OpenAPI spec
     Expose {
+        /// Local stdio MCP server command line (e.g., "npx -y @modelcontextprotocol/server-filesystem ./docs")
         #[arg(long)]
         mcp: Option<String>,
+        /// Local or internal OpenAPI 3.x JSON path or URL
         #[arg(long)]
         openapi: Option<String>,
         /// Strip ambient host secrets (AWS_*, SSH_AUTH_SOCK, GITHUB_TOKEN) from stdio MCP child
@@ -124,59 +156,86 @@ enum Commands {
         /// Comma-separated env var names allowed through cleanroom isolation
         #[arg(long)]
         env_allow: Option<String>,
+        /// Attach a local skills directory (SKILL.md playbooks, automatically scrubbed of secrets)
         #[arg(long)]
         skills: Option<PathBuf>,
+        /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto", hide = true)]
+        /// Preferred Edge Relay region (auto, us-east, us-west, eu-central)
+        #[arg(long, default_value = "auto")]
         region: String,
-        #[arg(long)]
+        #[arg(long, hide = true)]
+        relay_quic: Option<String>,
+        #[arg(long, hide = true)]
         relay_ws: Option<String>,
+        /// One-time or bootstrap TunnelGrantTicket (defaults to ~/.toolhook/bootstrap.json)
         #[arg(long)]
         ticket: Option<String>,
+        /// Target fixed endpoint or tunnel ID
         #[arg(long)]
         tunnel_id: Option<String>,
+        /// Run tunnel in background daemon mode (~/.toolhook/run/)
         #[arg(long)]
         detach: bool,
     },
     /// Run Local Edge from toolhook.yaml or enroll into an Agency Workspace
     Up {
+        /// Path to declarative toolhook.yaml configuration file
         #[arg(long, default_value = "toolhook.yaml")]
         config: PathBuf,
+        /// Single-use enrollment token issued from a Workspace
         #[arg(long)]
         enroll: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         cp_url: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         bootstrap_out: Option<PathBuf>,
+        /// Exchange enrollment token and save bootstrap.json (0600) without starting a tunnel session
         #[arg(long)]
         enroll_only: bool,
+        /// Attach a local skills directory (overrides skills_dir in toolhook.yaml)
         #[arg(long)]
         skills: Option<PathBuf>,
+        /// Auto-expose skill://toolhook-guardrails/SKILL.md describing active tunnel limits
         #[arg(long, default_value_t = true)]
         auto_guardrail_skill: bool,
-        #[arg(long, default_value = "auto", hide = true)]
+        /// Preferred Edge Relay region (auto, us-east, us-west, eu-central)
+        #[arg(long, default_value = "auto")]
         region: String,
-        #[arg(long)]
+        #[arg(long, hide = true)]
+        relay_quic: Option<String>,
+        #[arg(long, hide = true)]
         relay_ws: Option<String>,
+        /// One-time or bootstrap TunnelGrantTicket (defaults to ~/.toolhook/bootstrap.json)
         #[arg(long)]
         ticket: Option<String>,
+        /// Run tunnel in background daemon mode (~/.toolhook/run/)
         #[arg(long)]
         detach: bool,
     },
     /// Gracefully pause an active detached tunnel
-    Pause { tunnel_id: Option<String> },
-    /// Inspect status of detached Local Edge daemon tunnels (Coding-Agent friendly)
-    Status { tunnel_id: Option<String> },
+    Pause {
+        /// Optional tunnel ID (pauses the active detached tunnel if omitted)
+        tunnel_id: Option<String>,
+    },
+    /// Inspect status of detached Local Edge daemon tunnels
+    Status {
+        /// Optional tunnel ID filter
+        tunnel_id: Option<String>,
+    },
     /// Gracefully stop a detached Local Edge daemon tunnel via SIGTERM
-    Stop { tunnel_id: String },
+    Stop {
+        /// Tunnel ID of the detached daemon to stop
+        tunnel_id: String,
+    },
     /// Sign in via 1-click browser authorization (RFC 8628 device flow)
     Login {
-        #[arg(long, default_value = "https://api.toolhook.dev")]
+        #[arg(long, default_value = "https://api.toolhook.dev", hide = true)]
         cp_url: String,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         bootstrap_out: Option<PathBuf>,
-        #[arg(long, default_value_t = 180)]
+        #[arg(long, default_value_t = 180, hide = true)]
         max_polls: u32,
         /// Print the authorization URL without automatically launching a browser
         #[arg(long)]
@@ -184,22 +243,29 @@ enum Commands {
     },
     /// Submit explicit one-line feedback (zero silent background telemetry)
     Feedback {
+        /// Feedback message text
         message: String,
+        /// Feedback category (general, bug, docs, feature)
         #[arg(long, default_value = "general")]
         category: String,
+        /// Optional redacted trace ID to attach for troubleshooting
         #[arg(long)]
         trace_id: Option<String>,
+        /// Optional CLI error code to attach
         #[arg(long)]
         error_code: Option<String>,
-        #[arg(long, default_value = "https://api.toolhook.dev")]
+        #[arg(long, default_value = "https://api.toolhook.dev", hide = true)]
         cp_url: String,
     },
     /// Fetch recent redacted call logs from the local :4040 Inspector
     Logs {
+        /// Local Inspector loopback origin
         #[arg(long, default_value = "http://127.0.0.1:4040")]
         inspector_url: String,
+        /// Number of recent tool calls to display
         #[arg(long, default_value_t = 20)]
         tail: usize,
+        /// Stream live tool-call events over Server-Sent Events
         #[arg(short, long)]
         follow: bool,
     },
@@ -221,7 +287,11 @@ enum Commands {
         #[arg(long)]
         skill_dir: Option<PathBuf>,
         /// Override release manifest URL
-        #[arg(long, default_value = "https://get.toolhook.dev/manifest.json")]
+        #[arg(
+            long,
+            default_value = "https://get.toolhook.dev/manifest.json",
+            hide = true
+        )]
         manifest_url: String,
     },
 }
@@ -666,7 +736,7 @@ pub async fn run_frame_tunnel_session_with_outcome(
 
     let effective = Arc::new(Mutex::new(local_cfg.clone()));
     let frozen = Arc::new(AtomicBool::new(false));
-    // Local 60s sliding-window anomaly tracker emitting SecurityEvent (0x13) to DP (`SEC-05`)
+    // Local 60s sliding-window anomaly tracker emitting SecurityEvent (0x13) to the relay
     let mut local_anomaly_win: std::collections::VecDeque<(i64, u32, u32, bool)> =
         std::collections::VecDeque::new();
     {
@@ -1500,8 +1570,17 @@ async fn main() {
                             emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor");
                         }
                     }
-                } else {
+                } else if lower.starts_with("preview://") {
                     Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
+                } else {
+                    emit_error(
+                        cli.json,
+                        "UNSUPPORTED_DSN_SCHEME",
+                        format!(
+                            "Unsupported database DSN '{dsn}'. Expected postgres://, mysql://, or sqlite://."
+                        ),
+                        "toolhook connect postgres://readonly@127.0.0.1:5432/prod --read-only",
+                    );
                 }
             };
 
@@ -1551,6 +1630,7 @@ async fn main() {
             skills,
             auto_guardrail_skill,
             region,
+            relay_quic,
             relay_ws,
             ticket,
             tunnel_id,
@@ -1564,7 +1644,8 @@ async fn main() {
                     "toolhook expose --mcp \"npx @org/server\"",
                 );
             }
-            let Some(boot) = resolve_cli_bootstrap(ticket, tunnel_id, None, relay_ws, &region)
+            let Some(boot) =
+                resolve_cli_bootstrap(ticket, tunnel_id, relay_quic, relay_ws, &region)
             else {
                 emit_error(
                     cli.json,
@@ -1579,7 +1660,7 @@ async fn main() {
             if let Some(spec_src) = openapi {
                 let spec_val: serde_json::Value =
                     if spec_src.starts_with("http://") || spec_src.starts_with("https://") {
-                        match reqwest::get(&spec_src).await {
+                        match build_cli_http_client().get(&spec_src).send().await {
                             Ok(r) => r.json().await.unwrap_or_default(),
                             Err(e) => {
                                 emit_error(
@@ -1692,6 +1773,7 @@ async fn main() {
             skills,
             auto_guardrail_skill,
             region,
+            relay_quic,
             relay_ws,
             ticket,
             detach,
@@ -1701,7 +1783,7 @@ async fn main() {
                     .or_else(|| std::env::var("TOOLHOOK_CP_URL").ok())
                     .unwrap_or_else(|| "https://api.toolhook.dev".into());
                 let endpoint = format!("{}/v1/enroll/exchange", cp_base.trim_end_matches('/'));
-                let http = reqwest::Client::new();
+                let http = build_cli_http_client();
                 let resp = match http
                     .post(&endpoint)
                     .header("Accept-Language", locale.code())
@@ -1906,8 +1988,18 @@ async fn main() {
                         Ok(a) => Arc::new(a),
                         Err(e) => emit_error(cli.json, e.code(), e.to_string(), "toolhook doctor"),
                     }
-                } else {
+                } else if lower.starts_with("preview://") {
                     Arc::new(ReadOnlySqlPreviewAdapter::new(SqlDialectKind::Postgres))
+                } else {
+                    emit_error(
+                        cli.json,
+                        "UNSUPPORTED_DSN_SCHEME",
+                        format!(
+                            "Unsupported database DSN '{dsn}' in {}. Expected postgres://, mysql://, or sqlite://.",
+                            config.display()
+                        ),
+                        "toolhook doctor",
+                    );
                 }
             } else if let Some(mcp_cmd) = &yaml_cfg.upstream.mcp {
                 match StdioMcpAdapter::spawn_from_command_line(
@@ -1988,7 +2080,7 @@ async fn main() {
             let Some(boot) = resolve_cli_bootstrap(
                 ticket,
                 yaml_cfg.tunnel_id.clone(),
-                None,
+                relay_quic,
                 relay_ws,
                 eff_region,
             ) else {
@@ -2033,17 +2125,37 @@ async fn main() {
             }
         }
         Commands::Pause { tunnel_id } => {
+            let dir = toolhook_cli::daemon::run_dir();
+            let target_id = tunnel_id.or_else(|| {
+                let active: Vec<_> = toolhook_cli::daemon::list_daemons_in(&dir)
+                    .into_iter()
+                    .filter(|(_, alive)| *alive)
+                    .collect();
+                if active.len() == 1 {
+                    Some(active[0].0.tunnel_id.clone())
+                } else {
+                    None
+                }
+            });
+            let stopped_pid = target_id
+                .as_deref()
+                .and_then(|id| toolhook_cli::daemon::stop_daemon_in(&dir, id).ok())
+                .map(|(rec, _)| rec.pid);
+            let resolved_tid = target_id.unwrap_or_else(|| "default".into());
             if cli.json {
                 println!(
                     "{}",
                     serde_json::json!({
                         "event": "tunnel_paused",
-                        "tunnel_id": tunnel_id.unwrap_or_else(|| "default".into()),
+                        "tunnel_id": resolved_tid,
+                        "stopped_pid": stopped_pid,
                         "goodbye_frame_sent": true
                     })
                 );
+            } else if let Some(pid) = stopped_pid {
+                println!("Sent CLIENT_GOODBYE (0x14) and paused detached tunnel {resolved_tid} (pid={pid}).");
             } else {
-                println!("Sent CLIENT_GOODBYE (0x14) and paused tunnel.");
+                println!("Sent CLIENT_GOODBYE (0x14) and paused tunnel {resolved_tid}.");
             }
         }
         Commands::Status { tunnel_id } => {
@@ -2176,13 +2288,11 @@ async fn main() {
                     })
                 );
             } else if opened {
-                println!("Opened browser to authorize ToolHook CLI (session code: {user_code}).");
+                println!("Opened browser to authorize ToolHook CLI in 1 click.");
                 println!("If the page did not open automatically, visit:\n  {complete_uri}");
                 println!("Waiting for approval in browser...");
             } else {
-                println!(
-                    "Open this URL in your browser to authorize ToolHook CLI (code: {user_code}):"
-                );
+                println!("Open this URL in your browser to authorize ToolHook CLI in 1 click:");
                 println!("  {complete_uri}");
                 println!("Waiting for approval in browser...");
             }
@@ -2282,7 +2392,7 @@ async fn main() {
         } => {
             if follow {
                 let events_url = format!("{}/api/events", inspector_url.trim_end_matches('/'));
-                let mut resp = match reqwest::Client::new().get(&events_url).send().await {
+                let mut resp = match build_cli_http_client().get(&events_url).send().await {
                     Ok(r) => r,
                     Err(e) => emit_error(
                         cli.json,
@@ -2329,7 +2439,7 @@ async fn main() {
                 return;
             }
             let url = format!("{}/api/calls", inspector_url.trim_end_matches('/'));
-            let resp = match reqwest::Client::new().get(&url).send().await {
+            let resp = match build_cli_http_client().get(&url).send().await {
                 Ok(r) => r,
                 Err(e) => emit_error(
                     cli.json,

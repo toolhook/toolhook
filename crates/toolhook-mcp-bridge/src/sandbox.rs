@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use tokio::process::Command;
 
-/// OS-level subprocess sandbox enforcement tier applied to isolated `stdio` MCP servers (`GRD-05`, `UC-09`).
+/// OS-level subprocess sandbox enforcement tier applied to isolated `stdio` MCP servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxTier {
     /// `--isolate` was not enabled; subprocess inherits the parent environment and filesystem access.

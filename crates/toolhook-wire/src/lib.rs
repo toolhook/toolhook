@@ -13,7 +13,7 @@ pub const HEADER_LEN: usize = 16;
 pub const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const FREE_TIER_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const STREAM_KIND_DEFAULT: u8 = 0x00;
-/// Controlled authenticated private service RPC stream (`ADR-03`, `Scale` plan only).
+/// Controlled authenticated private service RPC stream (`Scale` plan only).
 /// `0x21..=0x2F` remain permanently disabled to prevent arbitrary raw L4 TCP forwarding.
 pub const STREAM_KIND_AUTH_PRIVATE_RPC: u8 = 0x20;
 pub const QUIC_ALPN: &[u8] = b"toolhook-tunnel/1";
@@ -31,7 +31,7 @@ pub enum WireError {
     UnknownFrameType(u8),
     #[error("frame type {0:?} is forbidden in direction {1:?}")]
     ForbiddenDirection(FrameType, FrameDirection),
-    #[error("stream kind 0x{0:02x} (generic L4 TCP) is disabled in v0.1-v1.0")]
+    #[error("raw L4 TCP stream kind 0x{0:02x} is not permitted")]
     DisabledL4StreamKind(u8),
     #[error("payload exceeds maximum size ({0} > {MAX_PAYLOAD_BYTES})")]
     PayloadTooLarge(usize),
@@ -51,9 +51,9 @@ pub enum WireError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameDirection {
-    /// Cloud -> Local Edge (strictly allows only 0x01..=0x05)
+    /// Cloud -> Local Edge (strictly allows only 0x01..=0x06)
     CloudToEdge,
-    /// Local Edge -> Cloud (allows 0x02 PING and 0x11..=0x15)
+    /// Local Edge -> Cloud (allows 0x02 PING and 0x11..=0x16)
     EdgeToCloud,
 }
 
@@ -1107,7 +1107,7 @@ impl<T: Serialize + DeserializeOwned> SignedEnvelope<T> {
 // EdgeGuardrailOverlay & Most-Restrictive-Wins Algebra (∨, ∪, ∩, min)
 // ---------------------------------------------------------------------------
 
-/// PII masking mode (`GRD-03`). Cloud overlays can tighten `Last4 -> Full`, never weaken `Full -> Last4`.
+/// PII masking mode. Cloud overlays can tighten `Last4 -> Full`, never weaken `Full -> Last4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireMaskMode {
@@ -1387,7 +1387,7 @@ pub struct TunnelGrantTicket {
     pub exp: i64,
 }
 
-/// Per-tunnel protocol exposure toggles (`POL-03`). Disabled protocols return `404` at DP edge.
+/// Per-tunnel protocol exposure toggles. Disabled protocols return `404` at the relay edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolToggles {
     pub mcp: bool,

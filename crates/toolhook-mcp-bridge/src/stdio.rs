@@ -27,7 +27,7 @@ struct StdioProcess {
     stdout: BufReader<ChildStdout>,
 }
 
-/// Cleanroom newline-framed JSON-RPC 2.0 `stdio` MCP adapter (`PROTO-01`, `GRD-05`).
+/// Cleanroom newline-framed JSON-RPC 2.0 `stdio` MCP adapter.
 /// When `isolate == true`, strips ambient host secrets (`AWS_*`, `SSH_AUTH_SOCK`,
 /// `GITHUB_TOKEN`, etc.) and isolates `HOME` to a dedicated temp directory.
 pub struct StdioMcpAdapter {

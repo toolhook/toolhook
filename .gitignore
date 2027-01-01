@@ -1,8 +1,9 @@
 .DS_Store
 node_modules/
 /target/
-inspector-ui/node_modules/
-inspector-ui/dist/
+/dist/
+/npm-stage/
+/npm-stage-placeholder/
 *.log
 *.pem
 *.key

@@ -13,6 +13,7 @@ members = [
 [workspace.package]
 version = "1.2.0"
 edition = "2021"
+authors = ["ToolHook <team@toolhook.dev>"]
 license = "Apache-2.0"
 repository = "https://github.com/toolhook/toolhook"
 homepage = "https://toolhook.dev"

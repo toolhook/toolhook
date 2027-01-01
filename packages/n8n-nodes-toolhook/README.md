@@ -20,3 +20,7 @@ Create a **ToolHook API** credential with:
 ```bash
 npm test
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE). Copyright 2026–2027 ToolHook.

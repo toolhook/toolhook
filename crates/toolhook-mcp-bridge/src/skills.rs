@@ -347,9 +347,6 @@ impl LocalSkillsVault {
             scrubbed_text: body,
             pii_masked_count: 0,
         };
-        let mut files_unused = BTreeMap::new();
-        files_unused.insert(uri.clone(), idx.clone());
-        let _ = files_unused;
         self.by_uri.insert(uri, idx);
         self.skills.insert(
             GUARDRAIL_SKILL_NAME.into(),

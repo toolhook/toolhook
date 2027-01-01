@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-/// Metadata written to `~/.toolhook/run/<tunnel_id>.json` for Coding-Agent `--detach` lifecycle
-/// management (`§13.2.1`: `toolhook status --json`, `toolhook stop <id>`).
+/// Metadata written to `~/.toolhook/run/<tunnel_id>.json` for detached daemon lifecycle
+/// management (`toolhook status --json`, `toolhook stop <id>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonRecord {
     pub tunnel_id: String,

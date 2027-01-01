@@ -5,7 +5,7 @@ That license governs your rights to copy, modify, and distribute the **code** (i
 commercial use). However, as explicitly stated in Section 6 of Apache-2.0, the license does **not**
 grant any trademark rights.
 
-The following are trademarks or brand identifiers of the ToolHook project (collectively, the "Marks"):
+The following are trademarks or brand identifiers of ToolHook (collectively, the "Marks"):
 
 - **ToolHook**
 - **toolhook.dev** and **tunnelmcp.dev**
@@ -20,7 +20,7 @@ The following are trademarks or brand identifiers of the ToolHook project (colle
 
 ## Prohibited Uses (Prior Written Permission Required)
 
-You may **not** use the Marks without prior written authorization from ToolHook to:
+You may **not** use the Marks without prior written authorization from ToolHook (requests may be sent to `team@toolhook.dev`) to:
 
 1. **Offer a commercial hosted service or SaaS** (e.g., managed tunnel relay, OAuth hub, or MCP gateway) branded with or incorporating "ToolHook" or confusingly similar names.
 2. **Sell paid commercial support, SLAs, or consulting** marketed as "ToolHook Commercial Support," "Managed ToolHook," or "Official ToolHook Support."

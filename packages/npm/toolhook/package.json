@@ -2,7 +2,11 @@
   "name": "toolhook",
   "version": "1.2.0",
   "type": "module",
-  "description": "Safely connect private databases, local MCP tools, and internal APIs to Cloud AI Agents with zero open ports, local read-only & PII protection, and 1-tap write approvals.",
+  "description": "Safely connect private databases, local MCP tools, and internal APIs to cloud AI agents with zero open ports, local read-only & PII protection, and 1-tap write approvals.",
+  "author": "ToolHook <team@toolhook.dev> (https://toolhook.dev)",
+  "bugs": {
+    "url": "https://github.com/toolhook/toolhook/issues"
+  },
   "keywords": [
     "mcp",
     "model-context-protocol",

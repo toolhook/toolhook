@@ -2,6 +2,10 @@
   "name": "n8n-nodes-toolhook",
   "version": "1.2.0",
   "description": "Official n8n node for ToolHook — safely call private databases, local MCP tools, and internal APIs from n8n Cloud with read-only protection and 1-tap write approvals.",
+  "author": "ToolHook <team@toolhook.dev> (https://toolhook.dev)",
+  "bugs": {
+    "url": "https://github.com/toolhook/toolhook/issues"
+  },
   "license": "Apache-2.0",
   "homepage": "https://toolhook.dev",
   "repository": {
@@ -30,6 +34,8 @@
   },
   "files": [
     "dist",
+    "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "scripts": {

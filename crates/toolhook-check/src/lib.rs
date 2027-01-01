@@ -46,6 +46,11 @@ pub async fn run_mcp_check(raw_url: &str) -> CheckReport {
     };
 
     let client = match reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
         .timeout(Duration::from_secs(8))
         .build()
     {
@@ -389,6 +394,11 @@ pub async fn share_check_report(
         "referred_by_code": referred_by_code,
     });
     let client = reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
         .timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| e.to_string())?;

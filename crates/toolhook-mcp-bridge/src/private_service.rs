@@ -10,7 +10,7 @@ use toolhook_wire::{
 };
 use url::Url;
 
-/// Controlled local target registry for `0x20` authenticated private service RPC streams (`ADR-03`).
+/// Controlled local target registry for `0x20` authenticated private service RPC streams.
 /// Never dials arbitrary host:port values from cloud frames — every `service_name` must be declared
 /// locally in `toolhook.yaml`.
 #[derive(Clone)]
@@ -41,6 +41,11 @@ impl PrivateServiceAdapter {
             targets.insert(trimmed.to_owned(), parsed);
         }
         let client = reqwest::Client::builder()
+            .user_agent(concat!(
+                "toolhook-cli/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://toolhook.dev)"
+            ))
             .redirect(Policy::none())
             .timeout(Duration::from_secs(10))
             .build()

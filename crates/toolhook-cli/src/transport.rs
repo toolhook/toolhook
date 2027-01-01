@@ -114,7 +114,7 @@ fn has_ambient_http_proxy() -> bool {
         })
 }
 
-/// Concurrent TCP RTT probe for `region: auto` relay selection (TUN-05).
+/// Concurrent TCP RTT probe for `region: auto` relay selection.
 pub async fn probe_best_relay(relays: &[RelayEndpoint]) -> Option<RelayEndpoint> {
     if relays.is_empty() {
         return None;
@@ -401,7 +401,7 @@ pub async fn order_relays_for_region(
 }
 
 /// Connect through ordered multi-region relays, automatically failing over to the next
-/// healthy Data Plane endpoint if the primary relay is unreachable (`HA-04`, `<10s` SLA).
+/// healthy Edge Relay endpoint if the primary relay is unreachable.
 pub async fn connect_ordered_relays(
     relays: &[RelayEndpoint],
     preferred_region: Option<&str>,

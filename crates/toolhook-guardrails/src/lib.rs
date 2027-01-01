@@ -662,7 +662,7 @@ impl CircuitBreaker {
 }
 
 // ---------------------------------------------------------------------------
-// Sliding-Window Bulk Exfiltration Detector (SEC-05, v0.2)
+// Sliding-Window Bulk Exfiltration Detector
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -860,7 +860,7 @@ mod tests {
         let input = serde_json::json!({
             "api_token": "secret123",
             "password": "hunter2",
-            "note": "SSN 123-45-6789 card 4111-1111-1111-1111 order 4111-1111-1111-1112 email alice@acme.com phone +1 (555) 234-5678",
+            "note": "SSN 123-45-6789 card 4111-1111-1111-1111 order 4111-1111-1111-1112 email alice@acme.example phone +1 (555) 234-5678",
             "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_part_here",
             "dsn": "postgres://admin:pw@10.0.0.1:5432/prod"
         });
@@ -873,7 +873,7 @@ mod tests {
             s.contains("4111-1111-1111-1112"),
             "non-Luhn order ID must not false-positive"
         );
-        assert!(!s.contains("alice@acme.com"));
+        assert!(!s.contains("alice@acme.example"));
         assert!(!s.contains("234-5678"));
         assert!(!s.contains("admin:pw"));
         assert!(s.contains("[REDACTED:JWT]"));

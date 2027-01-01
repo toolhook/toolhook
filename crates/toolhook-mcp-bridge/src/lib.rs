@@ -92,7 +92,7 @@ pub trait UpstreamAdapter: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// Stdio MCP Cleanroom Supervisor Helpers (PROTO-01, GRD-05)
+// Stdio MCP Cleanroom Supervisor Helpers
 // ---------------------------------------------------------------------------
 
 pub const STDERR_RING_CAP_BYTES: usize = 256 * 1024;
@@ -187,7 +187,7 @@ pub fn spawn_stderr_collector(
 }
 
 // ---------------------------------------------------------------------------
-// OpenAPI Origin-Pinned Anti-SSRF Guard (PROTO-04, SEC-01)
+// OpenAPI Origin-Pinned Anti-SSRF Guard
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -222,6 +222,11 @@ impl OpenApiOriginGuard {
             .collect();
         // Disable redirects to stop 302 bounces into cloud metadata (169.254.169.254)
         let client = reqwest::Client::builder()
+            .user_agent(concat!(
+                "toolhook-cli/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://toolhook.dev)"
+            ))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()

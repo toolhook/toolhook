@@ -2,19 +2,21 @@
 # Requires zero inbound Security Group rules (outbound TCP/UDP 443 only).
 services:
   toolhook-edge:
-    image: ghcr.io/toolhook/toolhook:1.2.0
+    image: node:22-alpine
     restart: unless-stopped
     read_only: true
     user: "65532:65532"
     tmpfs:
-      - /tmp:size=64m,noexec,nosuid
+      - /tmp:size=128m,exec,nosuid
     environment:
       TZ: UTC
-      TOOLHOOK_TOKEN: "${TOOLHOOK_TOKEN}"
+      HOME: /tmp
+      NPM_CONFIG_CACHE: /tmp/.npm
+      TOOLHOOK_TICKET: "${TOOLHOOK_TICKET}"
       RDS_READONLY_DSN: "${RDS_READONLY_DSN}"
     volumes:
       - ./toolhook.yaml:/etc/toolhook/toolhook.yaml:ro
-    command: ["up", "--config", "/etc/toolhook/toolhook.yaml"]
+    command: ["npx", "-y", "toolhook@1.2.0", "up", "--config", "/etc/toolhook/toolhook.yaml"]
     security_opt:
       - no-new-privileges:true
     cap_drop:

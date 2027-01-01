@@ -14,10 +14,21 @@ fn default_client_label() -> String {
     format!("{os} ({})", std::env::consts::ARCH)
 }
 
+fn cli_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// Start RFC 8628 device authorization flow (`POST /v1/auth/device/start`).
 pub async fn start_device_authorization(cp_url: &str) -> Result<Value, String> {
     let url = format!("{}/v1/auth/device/start", cp_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
+    let resp = cli_http_client()?
         .post(url)
         .json(&json!({
             "client_label": default_client_label()
@@ -162,7 +173,7 @@ pub async fn poll_device_authorization_once(
     device_code: &str,
 ) -> Result<Option<Value>, String> {
     let url = format!("{}/v1/auth/device/poll", cp_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
+    let resp = cli_http_client()?
         .post(url)
         .json(&json!({ "device_code": device_code }))
         .send()
@@ -180,11 +191,14 @@ pub async fn poll_device_authorization_once(
                 }
                 Some("expired_token") => {
                     return Err(
-                        "Device authorization code expired. Run `toolhook login` again.".into(),
+                        "Browser authorization link expired. Run `toolhook login` again.".into(),
                     );
                 }
                 Some("already_consumed") => {
-                    return Err("Device authorization code was already consumed.".into());
+                    return Err(
+                        "Browser authorization link was already used. Run `toolhook login` again."
+                            .into(),
+                    );
                 }
                 _ => {}
             }
@@ -264,7 +278,7 @@ pub async fn submit_cli_feedback(
     error_code: Option<&str>,
 ) -> Result<Value, String> {
     let url = format!("{}/v1/public/feedback", cp_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
+    let resp = cli_http_client()?
         .post(url)
         .json(&json!({
             "source": "cli",

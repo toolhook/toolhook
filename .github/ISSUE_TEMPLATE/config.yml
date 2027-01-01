@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/toolhook/toolhook/blob/main/SECURITY.md
+    about: Please do not file public issues for security vulnerabilities. Follow SECURITY.md or email security@toolhook.dev.
+  - name: Documentation & Quickstart Guides
+    url: https://toolhook.dev/docs/
+    about: Official setup guides for PostgreSQL, MySQL, SQLite, local MCP servers, OpenAPI, Vapi, Claude, and ChatGPT.
+  - name: System Status
+    url: https://status.toolhook.dev
+    about: Real-time uptime and latency monitoring for ToolHook Cloud relay and control-plane endpoints.

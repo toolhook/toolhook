@@ -54,6 +54,6 @@
   "hitl.card.title": "Approval required for {tool} on tunnel {tunnel}",
   "hitl.quota_exceeded": "Monthly HITL approval quota reached for your plan (fail-closed).",
   "share.passcode_required": "A 6-digit passcode is required to view this portal.",
-  "share.passcode_invalid": "Invalid passcode ({remaining} attempts remaining before link self-destructs).",
+  "share.passcode_invalid": "Invalid passcode ({remaining} attempts remaining before link is permanently revoked).",
   "cli.enroll.success": "Enrolled tunnel {tunnel_id} into workspace {workspace_id}."
 }

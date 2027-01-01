@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new upstream adapter, guardrail policy, or CLI capability
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or AI agent integration are you trying to support?
+      placeholder: "Connecting an internal gRPC or MSSQL database safely to Claude / Vapi..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should the CLI flag, `toolhook.yaml` option, or guardrail behave?
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security & Local Guardrail Considerations (Optional)
+      description: Does this affect read-only defaults, PII masking, or the zero-RCE wire boundary?

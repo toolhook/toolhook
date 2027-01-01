@@ -179,6 +179,11 @@ pub struct StandaloneUpgradeOutcome {
 
 pub async fn fetch_release_manifest(manifest_url: &str) -> Result<ReleaseManifest, UpgradeError> {
     let client = reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| UpgradeError::Network(e.to_string()))?;
@@ -292,6 +297,11 @@ pub async fn upgrade_standalone_binary_for_artifact(
     };
 
     let client = reqwest::Client::builder()
+        .user_agent(concat!(
+            "toolhook-cli/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://toolhook.dev)"
+        ))
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| UpgradeError::Network(e.to_string()))?;

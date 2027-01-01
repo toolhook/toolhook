@@ -1,7 +1,12 @@
 {
-  "name": "toolhook",
-  "version": "0.0.1",
-  "description": "Connect private databases, local stdio MCP tools, and internal APIs safely to Cloud AI Agents with local read-only protection, PII masking, and 1-tap mobile approvals.",
+  "name": "toolhook-monorepo",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Connect private databases, local stdio MCP tools, and internal APIs safely to cloud AI agents with local read-only protection, PII masking, and 1-tap mobile approvals.",
+  "author": "ToolHook <team@toolhook.dev> (https://toolhook.dev)",
+  "bugs": {
+    "url": "https://github.com/toolhook/toolhook/issues"
+  },
   "keywords": [
     "mcp",
     "model-context-protocol",

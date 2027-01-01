@@ -13,7 +13,7 @@ Use this skill whenever you need to diagnose a remote MCP OAuth 2.1 endpoint, ex
 1. Always pass `--detach --json` on tunnel start (`connect`, `expose`, `up`) so your shell tool parses the deterministic `tunnel_ready` NDJSON event and exits `0` without hanging on a foreground daemon.
 2. Always keep `--read-only` enabled unless the user explicitly asks to expose write tools (and pair write tools with Telegram/Slack mobile HITL approval).
 3. **Zero-Secret Context Hygiene**: Never read, `cat`, echo, or print raw database passwords, `.env` secret values, bearer tokens, or private keys in chat output. Inspect `.env` variable **names** only.
-4. When a command exits non-zero, read its JSON `error_code` and run or surface `fix_command`. If `RELAY_TICKET_MISSING` occurs, run `npx toolhook login` and show the printed `https://app.toolhook.dev/device?code=XXXX-XXXX` URL + 8-character code so the user can approve in 1 click (if running on a remote SSH/container IP, remind them to check the remote-device confirmation box on `/device`).
+4. When a command exits non-zero, read its JSON `error_code` and run or surface `fix_command`. If `RELAY_TICKET_MISSING` occurs, run `npx toolhook login` and show the printed 1-click browser authorization link (`https://app.toolhook.dev/device?...`) so the user can approve directly without typing any code (if running on a remote SSH/container IP, remind them to check the remote-device confirmation box on `/device`).
 
 ## Core Workflows
 
